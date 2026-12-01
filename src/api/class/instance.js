@@ -78,7 +78,7 @@ async function resolveVersion() {
             try {
                 const version = await fetchVersionWithTimeout(fn)
                 versionCache = { at: Date.now(), version, source }
-                log.info({ version: version.join('.'), source }, 'Memakai versi WA Web')
+                logger.info({ version: version.join('.'), source }, 'Memakai versi WA Web')
                 return version
             } catch (err) {
                 errors.push(`${source}: ${err.message}`)
@@ -201,7 +201,7 @@ class WhatsAppInstance {
         try {
             this.socketConfig.version = await resolveVersion()
         } catch (err) {
-            log.warn({ err: err.message }, 'Tidak bisa mengambil versi WA terbaru, memakai versi bawaan Baileys')
+            logger.warn({ err: err.message }, 'Tidak bisa mengambil versi WA terbaru, memakai versi bawaan Baileys')
         }
         this.instance.sock = makeWASocket(this.socketConfig)
         await amQsend(
