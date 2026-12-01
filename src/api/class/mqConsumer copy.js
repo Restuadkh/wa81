@@ -4,6 +4,7 @@ const QUEUE = 'wa.notif'
 const url_t2 = 'amqp://simrs:rmq187@192.168.201.19:5672'
 const QUEUE_TM = 'tm_queue'
 const Q_TMWAGW = 'tmgw.notif'
+let my_app_up = new Date()
 
 class MsgQueue {
     observer = undefined

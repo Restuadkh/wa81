@@ -1,8 +1,10 @@
 const { WhatsAppInstance } = require('../class/instance')
 const fs = require('fs')
 const path = require('path')
+const logger = require('pino')()
 const config = require('../../config/config')
 const { Session } = require('../class/session')
+const requestRestart = require('../helper/requestRestart')
 
 exports.init = async (req, res) => {
     const key = req.query.key
@@ -118,12 +120,19 @@ exports.delete = async (req, res) => {
 
 exports.list = async (req, res) => {
     if (req.query.active) {
+        const sessionRoot = path.join(__dirname, '../../../session')
         let instance = []
-        const db = mongoClient.db('whatsapp-api')
-        const result = await db.listCollections().toArray()
-        result.forEach((collection) => {
-            instance.push(collection.name)
-        })
+        try {
+            const entries = await fs.promises.readdir(sessionRoot, {
+                withFileTypes: true,
+            })
+            instance = entries
+                .filter((entry) => entry.isDirectory())
+                .map((entry) => entry.name)
+        } catch (error) {
+            logger.error('Tidak bisa membaca direktori session')
+            logger.error(error)
+        }
 
         return res.json({
             error: false,
@@ -136,7 +145,7 @@ exports.list = async (req, res) => {
         WhatsAppInstances[key].getInstanceDetail(key)
     )
     let data = await Promise.all(instance)
-    
+
     return res.json({
         error: false,
         message: 'All instance listed',
@@ -144,7 +153,4 @@ exports.list = async (req, res) => {
     })
 }
 
-
-exports.reconect = async (req, res) => {
-    process.exit()
-}
+exports.reconect = (req, res) => requestRestart(res)

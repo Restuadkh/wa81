@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="id">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta http-equiv="Cache-Control" content="no-store" />
+        <title>Reconnect · WhatsApp Gateway</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                --bg: #0f172a;
+                --card: #16213a;
+                --panel: #1e293b;
+                --line: #334155;
+                --text: #e2e8f0;
+                --muted: #94a3b8;
+                --ok: #22c55e;
+                --warn: #f59e0b;
+                --danger: #ef4444;
+                --accent: #38bdf8;
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                place-items: center;
+                padding: 24px;
+                background: radial-gradient(circle at top, #1e3a5f 0, var(--bg) 55%);
+                color: var(--text);
+                font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            }
+
+            .shell {
+                width: min(760px, 100%);
+            }
+
+            .card {
+                background: var(--card);
+                border: 1px solid var(--line);
+                border-radius: 18px;
+                padding: 28px;
+                box-shadow: 0 24px 60px rgb(0 0 0 / 35%);
+            }
+
+            .head {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 16px;
+                align-items: flex-start;
+                justify-content: space-between;
+                margin-bottom: 24px;
+            }
+
+            .eyebrow {
+                margin: 0 0 6px;
+                color: var(--accent);
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 0.14em;
+                text-transform: uppercase;
+            }
+
+            h1 {
+                margin: 0;
+                font-size: clamp(24px, 4vw, 32px);
+            }
+
+            .sub {
+                margin: 8px 0 0;
+                color: var(--muted);
+                font-size: 14px;
+            }
+
+            .badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                padding: 8px 14px;
+                border-radius: 999px;
+                border: 1px solid var(--line);
+                background: var(--panel);
+                font-size: 13px;
+                font-weight: 600;
+                white-space: nowrap;
+            }
+
+            .badge::before {
+                content: '';
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                background: currentColor;
+            }
+
+            .badge--ok {
+                color: var(--ok);
+            }
+
+            .badge--warn {
+                color: var(--warn);
+            }
+
+            .badge--danger {
+                color: var(--danger);
+            }
+
+            .badge--loading {
+                color: var(--muted);
+            }
+
+            .grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+                gap: 16px;
+            }
+
+            .panel {
+                background: var(--panel);
+                border: 1px solid var(--line);
+                border-radius: 14px;
+                padding: 18px;
+            }
+
+            .row {
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 9px 0;
+                border-bottom: 1px solid var(--line);
+                font-size: 14px;
+            }
+
+            .row:last-child {
+                border-bottom: 0;
+            }
+
+            .row span {
+                color: var(--muted);
+            }
+
+            code {
+                color: var(--accent);
+                font-size: 13px;
+            }
+
+            .panel-title {
+                margin: 0 0 12px;
+                font-size: 13px;
+                font-weight: 700;
+                color: var(--muted);
+                text-transform: uppercase;
+                letter-spacing: 0.08em;
+            }
+
+            #qrImage {
+                display: block;
+                width: min(220px, 100%);
+                margin: 0 auto;
+                padding: 10px;
+                border-radius: 10px;
+                background: #fff;
+            }
+
+            .hint {
+                margin: 12px 0 0;
+                color: var(--muted);
+                font-size: 12px;
+                text-align: center;
+            }
+
+            .actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+                margin-top: 24px;
+            }
+
+            .btn {
+                appearance: none;
+                border: 1px solid transparent;
+                border-radius: 10px;
+                padding: 12px 18px;
+                font: inherit;
+                font-weight: 700;
+                cursor: pointer;
+                transition: transform 0.12s ease, opacity 0.12s ease;
+            }
+
+            .btn:hover:not(:disabled) {
+                transform: translateY(-1px);
+            }
+
+            .btn:disabled {
+                opacity: 0.55;
+                cursor: not-allowed;
+            }
+
+            .btn--ghost {
+                background: transparent;
+                border-color: var(--line);
+                color: var(--text);
+            }
+
+            .btn--primary {
+                background: var(--accent);
+                color: #06283d;
+            }
+
+            .notice {
+                min-height: 20px;
+                margin: 16px 0 0;
+                font-size: 13px;
+                color: var(--muted);
+            }
+
+            .notice--ok {
+                color: var(--ok);
+            }
+
+            .notice--error {
+                color: var(--danger);
+            }
+
+            .footnote {
+                margin: 12px 0 0;
+                color: var(--muted);
+                font-size: 12px;
+                line-height: 1.5;
+            }
+        </style>
+    </head>
+    <body>
+        <main class="shell">
+            <section class="card">
+                <header class="head">
+                    <div>
+                        <p class="eyebrow">WhatsApp Gateway</p>
+                        <h1>Reconnect Service</h1>
+                        <p class="sub">Pantau koneksi WhatsApp dan restart gateway bila diperlukan.</p>
+                    </div>
+                    <span id="statusBadge" class="badge badge--loading">Memeriksa…</span>
+                </header>
+
+                <div class="grid">
+                    <div class="panel">
+                        <p class="panel-title">Informasi instance</p>
+                        <div class="row"><span>Instance key</span><code id="instanceKey"><%= key %></code></div>
+                        <div class="row"><span>Koneksi</span><strong id="statusText">–</strong></div>
+                        <div class="row"><span>QR retry</span><strong id="retryText">–</strong></div>
+                        <div class="row"><span>Terakhir dicek</span><strong id="checkedText">–</strong></div>
+                    </div>
+
+                    <div id="qrPanel" class="panel" hidden>
+                        <p class="panel-title">QR Pairing</p>
+                        <img id="qrImage" alt="QR code WhatsApp" />
+                        <p class="hint">Scan lewat WhatsApp → Perangkat Tertaut.</p>
+                    </div>
+                </div>
+
+                <div class="actions">
+                    <button id="refreshBtn" class="btn btn--ghost" type="button">Cek status</button>
+                    <button id="restartBtn" class="btn btn--primary" type="button">Restart &amp; reconnect</button>
+                </div>
+
+                <p id="notice" class="notice" role="status" aria-live="polite"></p>
+                <p class="footnote">
+                    Tombol restart menghentikan proses saat ini. Service akan otomatis hidup kembali jika dijalankan
+                    melalui process manager (pm2 / Docker / systemd). Jika dijalankan dengan <code>npm start</code> biasa,
+                    service harus di-start ulang manual.
+                </p>
+            </section>
+        </main>
+
+        <script>
+            const KEY = <%- JSON.stringify(key) %>
+            const TOKEN = <%- JSON.stringify(token) %>
+            const PROTECTED = <%- JSON.stringify(Boolean(protected)) %>
+
+            const els = {
+                badge: document.getElementById('statusBadge'),
+                key: document.getElementById('instanceKey'),
+                status: document.getElementById('statusText'),
+                retry: document.getElementById('retryText'),
+                checked: document.getElementById('checkedText'),
+                qrPanel: document.getElementById('qrPanel'),
+                qrImage: document.getElementById('qrImage'),
+                refresh: document.getElementById('refreshBtn'),
+                restart: document.getElementById('restartBtn'),
+                notice: document.getElementById('notice'),
+            }
+
+            let restarting = false
+            let waitCount = 0
+
+            els.key.textContent = KEY
+
+            function queryString() {
+                const params = new URLSearchParams({ key: KEY })
+                if (PROTECTED && TOKEN) params.set('token', TOKEN)
+                return '?' + params.toString()
+            }
+
+            function setNotice(text, kind = '') {
+                els.notice.textContent = text
+                els.notice.className = 'notice' + (kind ? ' notice--' + kind : '')
+            }
+
+            function setBadge(text, kind) {
+                els.badge.textContent = text
+                els.badge.className = 'badge badge--' + kind
+            }
+
+            function formatTime(value) {
+                if (!value) return '–'
+                const date = new Date(value)
+                return Number.isNaN(date.getTime()) ? '–' : date.toLocaleString('id-ID')
+            }
+
+            function renderStatus(data) {
+                const online = Boolean(data.online)
+                const available = Boolean(data.available)
+
+                if (online) {
+                    setBadge('Online', 'ok')
+                    els.status.textContent = 'Terhubung'
+                } else if (available) {
+                    setBadge('Menunggu pairing', 'warn')
+                    els.status.textContent = 'Putus / belum scan QR'
+                } else {
+                    setBadge('Instance tidak ada', 'danger')
+                    els.status.textContent = 'Tidak ditemukan'
+                }
+
+                els.retry.textContent = data.qrRetry ?? 0
+                els.checked.textContent = formatTime(data.serverTime)
+
+                if (!online && data.hasQr && data.qr) {
+                    els.qrPanel.hidden = false
+                    els.qrImage.src = data.qr
+                } else {
+                    els.qrPanel.hidden = true
+                    els.qrImage.removeAttribute('src')
+                }
+            }
+
+            async function fetchStatus() {
+                const response = await fetch('/auth/status' + queryString(), { cache: 'no-store' })
+                const data = await response.json()
+                if (!response.ok || data.error) {
+                    throw new Error(data.message || 'Gagal mengambil status')
+                }
+                return data
+            }
+
+            async function loadStatus({ silent = false } = {}) {
+                if (restarting) return
+                if (!silent) setNotice('Memeriksa status…')
+
+                try {
+                    const data = await fetchStatus()
+                    renderStatus(data)
+                    setNotice('Status diperbarui ' + formatTime(data.serverTime), 'ok')
+                } catch (error) {
+                    setBadge('Service tidak merespons', 'danger')
+                    setNotice(error.message || 'Service tidak merespons.', 'error')
+                }
+            }
+
+            function resetRestartButton() {
+                restarting = false
+                waitCount = 0
+                els.restart.disabled = false
+                els.restart.textContent = 'Restart & reconnect'
+            }
+
+            async function waitForService() {
+                if (!restarting) return
+
+                if (waitCount >= 30) {
+                    setNotice('Service belum kembali setelah ~2 menit. Cek process manager atau log aplikasi.', 'error')
+                    resetRestartButton()
+                    return
+                }
+
+                waitCount += 1
+
+                try {
+                    const data = await fetchStatus()
+                    renderStatus(data)
+
+                    if (data.online) {
+                        setNotice('Service kembali dan WhatsApp sudah terhubung.', 'ok')
+                        resetRestartButton()
+                        return
+                    }
+
+                    if (data.hasQr) {
+                        setNotice('Service kembali. Silakan scan QR yang ditampilkan.', 'ok')
+                        resetRestartButton()
+                        return
+                    }
+
+                    setNotice('Service sudah merespons, koneksi WhatsApp masih dipulihkan…')
+                } catch (_) {
+                    // Saat proses berhenti, fetch gagal. Polling tetap dilanjutkan.
+                }
+
+                setTimeout(waitForService, 4000)
+            }
+
+            async function restartService() {
+                if (!window.confirm('Restart service WhatsApp Gateway sekarang?')) return
+
+                restarting = true
+                waitCount = 0
+                els.restart.disabled = true
+                els.restart.textContent = 'Me-restart…'
+                setNotice('Perintah restart dikirim. Menunggu service kembali…')
+
+                try {
+                    const response = await fetch('/auth/reconnect' + queryString(), { method: 'POST' })
+                    if (!response.ok) throw new Error('Gagal mengirim perintah restart')
+                } catch (error) {
+                    // Koneksi bisa terputus saat process.exit(), ini normal.
+                }
+
+                setTimeout(waitForService, 2000)
+            }
+
+            els.refresh.addEventListener('click', () => loadStatus())
+            els.restart.addEventListener('click', restartService)
+
+            loadStatus()
+            setInterval(() => loadStatus({ silent: true }), 15000)
+        </script>
+    </body>
+</html>

@@ -2,6 +2,7 @@ const amqp = require('amqplib/callback_api')
 const validPhnNumber = require('../helper/validPhnNumber')
 const QUEUE = 'wa.notif'
 const url_t2 = process.env.RMQ_URL
+let my_app_up = new Date()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

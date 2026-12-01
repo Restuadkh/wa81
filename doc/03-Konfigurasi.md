@@ -20,7 +20,7 @@
 | `WEBHOOK_URL` | (none) | URL webhook tujuan (base URL axios instance) |
 | `WEBHOOK_BASE64` | `false` | Kirim base64 di webhook |
 | `WEBHOOK_ALLOWED_EVENTS` | `['all']` | Event webhook yang diizinkan (comma-separated) |
-| `MARK_MESSAGES_READ` | `false` | Auto mark-read (di kode saat ini nonaktif, hardcoded terkirim) |
+| `MARK_MESSAGES_READ` | `false` | Auto mark-read pesan masuk; aktif hanya jika `true` |
 | `RMQ_URL` | (dipakai di mqConsumer/amQsend/mqTmNotif1) | **Wajib** untuk koneksi RabbitMQ, mis. `amqp://user:pass@host:5672` |
 
 ## Menjalankan

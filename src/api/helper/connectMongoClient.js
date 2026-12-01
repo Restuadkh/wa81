@@ -15,6 +15,6 @@ module.exports = async function connectToCluster(uri) {
         return mongoClient
     } catch (error) {
         logger.error('STATE: Connection to MongoDB failed!', error)
-        process.exit()
+        throw error
     }
 }

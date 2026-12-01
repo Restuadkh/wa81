@@ -6,6 +6,7 @@ const {
     DisconnectReason,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys')
 const { unlinkSync } = require('fs')
 const { v4: uuidv4 } = require('uuid')
@@ -26,6 +27,84 @@ const tm_notif1 = require('../helper/mqTmNotif1')
 const validPhnNumber = require('../helper/validPhnNumber')
 const { MsgQueue } = require('./mqConsumer')
 
+const VERSION_TTL_MS = 30 * 60 * 1000
+const FALLBACK_VERSION = [2, 3000, 1043857760]
+let versionCache = { at: 0, version: null, source: null }
+let versionPromise = null
+
+function isUsableVersion(version) {
+    return (
+        Array.isArray(version) &&
+        version.length >= 3 &&
+        version.every((n) => Number.isInteger(n) && n >= 0)
+    )
+}
+
+async function fetchVersionWithTimeout(fn, timeoutMs = 8000) {
+    let timer
+    try {
+        const result = await Promise.race([
+            Promise.resolve().then(fn),
+            new Promise((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error('timeout')),
+                    timeoutMs
+                )
+            }),
+        ])
+        if (result?.error) {
+            throw new Error(result.error.message || 'fetch versi gagal')
+        }
+        if (result?.isLatest === false) {
+            throw new Error('versi yang diterima bukan versi terbaru')
+        }
+        if (!isUsableVersion(result?.version)) {
+            throw new Error('Versi WA tidak valid')
+        }
+        return result.version
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+async function resolveVersion() {
+    if (versionCache.version && Date.now() - versionCache.at < VERSION_TTL_MS) {
+        return versionCache.version
+    }
+    // Satu permintaan versi untuk semua sesi yang start bersamaan.
+    versionPromise ??= (async () => {
+        const errors = []
+        for (const [source, fn] of [
+            ['wa-web', fetchLatestWaWebVersion],
+            ['baileys', fetchLatestBaileysVersion],
+        ]) {
+            try {
+                const version = await fetchVersionWithTimeout(fn)
+                versionCache = { at: Date.now(), version, source }
+                logger.info(
+                    { version: version.join('.'), source },
+                    'Memakai versi WA terbaru'
+                )
+                return version
+            } catch (err) {
+                errors.push(`${source}: ${err.message}`)
+            }
+        }
+        versionCache = {
+            at: Date.now(),
+            version: FALLBACK_VERSION,
+            source: 'fallback',
+        }
+        logger.warn(
+            { errors },
+            'Gagal mengambil versi WA terbaru, memakai versi fallback'
+        )
+        return FALLBACK_VERSION
+    })().finally(() => {
+        versionPromise = null
+    })
+    return versionPromise
+}
 class WhatsAppInstance {
     socketConfig = {
         defaultQueryTimeoutMs: undefined,
@@ -40,6 +119,7 @@ class WhatsAppInstance {
     webhook = undefined
     xConnState = true
     nTryReCon = 0
+    reconnecting = false
     ID_rsdPS = '6281904000707@s.whatsapp.net'
     ID_rsdPS_lid = '169874680737794@lid'
     ID_rsdGw = '6289510778377@s.whatsapp.net'
@@ -97,14 +177,13 @@ class WhatsAppInstance {
         setTimeout(async () => {
             await this.axiosInstance
                 .post('', { type, body, instanceKey: key })
-                .catch(() => { })
+                .catch(() => {})
         }, 88)
     }
 
     async init() {
         // this.collection = mongoClient.db('whatsapp-api').collection(this.key)
         // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
-        const { version, isLatest, error } = await fetchLatestBaileysVersion()
         const { state, saveCreds } = await useMultiFileAuthState(
             path.join(__dirname, '../../../session/', this.key)
         )
@@ -112,14 +191,7 @@ class WhatsAppInstance {
         this.socketConfig.auth = this.authState.state
         this.socketConfig.browser = Object.values(config.browser)
 
-        if (error) {
-            logger.warn('fetchLatestBaileysVersion gagal, pakai fallback manual')
-            this.socketConfig.version = [2, 3000, 1043857760]
-        } else {
-            this.socketConfig.version = version
-            logger.info(`Baileys version: ${version.join('.')}, isLatest: ${isLatest}`)
-        }
-
+        this.socketConfig.version = await resolveVersion()
         // ⬇️ makeWASocket dipanggil PALING TERAKHIR, setelah semua config lengkap
         this.instance.sock = makeWASocket(this.socketConfig)
 
@@ -141,7 +213,8 @@ class WhatsAppInstance {
             const { connection, lastDisconnect, qr } = update
 
             console.log(
-                `${new Date().toLocaleString()} connection state : ${connection} || xsts:${lastDisconnect?.error?.output
+                `${new Date().toLocaleString()} connection state : ${connection} || xsts:${
+                    lastDisconnect?.error?.output
                 }`
             )
             await this.SendWebhook(
@@ -149,10 +222,11 @@ class WhatsAppInstance {
                 {
                     messageType: `conn.status`,
                     message: {
-                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${this.cnt01
-                            }|| ${JSON.stringify(
-                                lastDisconnect?.error?.output?.payload
-                            )}`,
+                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${
+                            this.cnt01
+                        }|| ${JSON.stringify(
+                            lastDisconnect?.error?.output?.payload
+                        )}`,
                     },
                 },
                 this.key
@@ -168,11 +242,10 @@ class WhatsAppInstance {
                 )
                 logger.info(`STATE: Connection closed #${this.cnt01}`)
                 logger.info(lastDisconnect?.error?.output)
-                if (
-                    lastDisconnect?.error?.output?.payload.message.includes(
-                        'restart required'
-                    )
-                ) {
+                const payloadMessage = String(
+                    lastDisconnect?.error?.output?.payload?.message ?? ''
+                )
+                if (payloadMessage.includes('restart required')) {
                     logger.info('STATE: Connection restart required')
                     logger.info(lastDisconnect?.error?.output)
                     process.exit(-1)
@@ -182,11 +255,14 @@ class WhatsAppInstance {
                     DisconnectReason.loggedOut
                 ) {
                     // reconnect if not logged out
+                    if (this.reconnecting) return
+                    this.reconnecting = true
                     this.cnt01++
-                    let mx = `⚡️⛑WaGw disconnected #${this.cnt01
-                        }\n${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
-                        )}`
+                    let mx = `⚡️⛑WaGw disconnected #${
+                        this.cnt01
+                    }\n${JSON.stringify(
+                        lastDisconnect?.error?.output?.payload
+                    )}`
                     await amQsend(mx)
                     if (this.cnt01 === 2) {
                         this.xConnState = false
@@ -204,7 +280,14 @@ class WhatsAppInstance {
                     }
                     await sleep(33_000)
                     setTimeout(async () => {
-                        await this.init()
+                        try {
+                            await this.init()
+                        } catch (error) {
+                            logger.error('Gagal reconnect otomatis')
+                            logger.error(error)
+                        } finally {
+                            this.reconnecting = false
+                        }
                     }, 651)
                 } else {
                     logger.info('STATE: Connection loggedOut')
@@ -231,10 +314,18 @@ class WhatsAppInstance {
                     //     if (err) {
                     //         logger.error(`Error removing session directory: ${err}`);
                     //     } else {
-                    logger.info(`Session directory removed successfully.`);
+                    logger.info(`Session directory removed successfully.`)
                     //     }
                     // })
-                    await this.init()
+                    this.reconnecting = true
+                    try {
+                        await this.init()
+                    } catch (error) {
+                        logger.error('Gagal init ulang setelah loggedOut')
+                        logger.error(error)
+                    } finally {
+                        this.reconnecting = false
+                    }
 
                     // await this.collection.drop().then(() => {
                     //     logger.info('STATE: Droped collection')
@@ -260,6 +351,7 @@ class WhatsAppInstance {
                         this.key
                     )
             } else if (connection === 'open') {
+                this.reconnecting = false
                 this.nTryReCon = 0
                 console.log('connection is now open')
                 if (config.mongoose.enabled) {
@@ -272,6 +364,11 @@ class WhatsAppInstance {
                     }
                 }
                 this.instance.online = true
+                this.instance.qr = ''
+                if (this.instance.qrTimer) {
+                    clearInterval(this.instance.qrTimer)
+                    this.instance.qrTimer = null
+                }
                 this.cnt01 = 0
                 if (
                     [
@@ -288,7 +385,8 @@ class WhatsAppInstance {
                     )
                 await amQsend('🟢WaGw connection up')
                 // if (nStat < 0) tm_notif1('🟢WaGw connection up', this.ID_rsdGw)
-                if (!this.xConnState) { // connection up
+                if (!this.xConnState) {
+                    // connection up
                     this.xConnState = true
                     console.log('🟢WAGw is now Online')
                     // await amQsend('🟢WAGw is now Online', 'group')
@@ -297,7 +395,7 @@ class WhatsAppInstance {
                     await sleep(1_579)
                     process.exit(1)
                     // restart service
-                    this.setHandler() // apakah ini aman? 
+                    this.setHandler() // apakah ini aman?
                 }
                 await this.chkTheWA81('Assalamualaikum🙏🏻')
                 console.log('\n')
@@ -335,7 +433,6 @@ class WhatsAppInstance {
                         logger.info('socket connection terminated')
                     }
 
-
                     let countdown = 60
 
                     this.instance.timercountdown = countdown
@@ -356,7 +453,7 @@ class WhatsAppInstance {
                             clearInterval(this.instance.qrTimer)
                             this.instance.qrTimer = null
 
-                            // this.instance.qr = ''
+                            this.instance.qr = ''
                             this.instance.timercountdown = 'QRcode expired'
 
                             console.log('QRcode expired')
@@ -527,7 +624,7 @@ class WhatsAppInstance {
                                         e2
                                     console.log(
                                         'Error conversation@editedMessage: ' +
-                                        err_e
+                                            err_e
                                     )
                                 }
                                 if (err_e > ' ')
@@ -641,8 +738,9 @@ class WhatsAppInstance {
                             )
                             let fnm = `-${new Date().getTime()}.x`
                             try {
-                                fnm = `${msg.message.documentMessage.fileName ?? fnm}`
-                                    .replace(/[\\/]/g, '_')
+                                fnm = `${
+                                    msg.message.documentMessage.fileName ?? fnm
+                                }`.replace(/[\\/]/g, '_')
                             } catch (e1) {
                                 console.log(
                                     'Error get fileName documentMessage: ' + e1
@@ -723,13 +821,13 @@ class WhatsAppInstance {
                     await amQsend(`⚡️WaGw Error mQ:\n${mx}\n${e}`)
                 }
 
-                // if (!config.markMessagesRead) {
-                await this.readMessage({
-                    remoteJid: clientId,
-                    id: msg.key.id,
-                    participant: msg.key?.participant,
-                })
-                // }
+                if (config.markMessagesRead) {
+                    await this.readMessage({
+                        remoteJid: clientId,
+                        id: msg.key.id,
+                        participant: msg.key?.participant,
+                    })
+                }
 
                 if (
                     ['all', 'messages', 'messages.upsert'].some((e) =>
@@ -1155,7 +1253,8 @@ class WhatsAppInstance {
         if (Math.round(timeDiff / 60) > 7) {
             if (this.m81_cntr > 1) {
                 await amQsend(
-                    `WAGw get WA81 #${this.m81_cntr
+                    `WAGw get WA81 #${
+                        this.m81_cntr
                     } ${this.last_rsp.toLocaleString()}`
                 )
             }
@@ -1779,6 +1878,22 @@ class WhatsAppInstance {
                 message:
                     'unable to update description check if you are admin in group',
             }
+        }
+    }
+
+    async groupGetInviteInfo(code) {
+        try {
+            return await this.instance.sock?.groupGetInviteInfo(code)
+        } catch (e) {
+            return { error: true, message: 'unable to get group invite info' }
+        }
+    }
+
+    async groupAcceptInvite(code) {
+        try {
+            return await this.instance.sock?.groupAcceptInvite(code)
+        } catch (e) {
+            return { error: true, message: 'unable to join group by invite' }
         }
     }
 

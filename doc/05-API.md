@@ -9,6 +9,22 @@ Semua parameter instance dikirim via **query `key`**. Jika `PROTECT_ROUTES=true`
 |---|---|---|---|
 | GET | `/status` | – | Cek service hidup → `OK` |
 
+## Halaman Reconnect (`/auth`)
+
+Halaman frontend untuk memantau koneksi dan memicu restart/reconnect.
+
+| Method | Endpoint | Keterangan |
+|---|---|---|
+| GET | `/auth` | Halaman reconnect (contoh: `http://192.168.201.19:5044/auth`) |
+| GET | `/auth/status?key=<KEY>` | Status ringkas: `online`, `available`, `qr`, `qrRetry` |
+| POST | `/auth/reconnect?key=<KEY>` | Kirim perintah restart proses |
+
+Jika `PROTECT_ROUTES=true`, tambahkan `?token=<TOKEN>` pada endpoint di atas, misalnya
+`http://192.168.201.19:5044/auth?token=<TOKEN>`. Endpoint `/auth` tidak memakai header Bearer karena
+dibuka langsung dari browser.
+
+Catatan: restart hanya efektif jika service dijalankan di bawah supervisor (pm2 / Docker / systemd).
+
 ## Instance (`/instance`)
 
 | Method | Endpoint | Middleware | Fungsi |
@@ -21,7 +37,7 @@ Semua parameter instance dikirim via **query `key`**. Jika `PROTECT_ROUTES=true`
 | DELETE | `/instance/logout?key=<KEY>` | key, login | Keluar sesi |
 | DELETE | `/instance/delete?key=<KEY>` | key | Hapus instance + dokumen Mongo |
 | GET | `/instance/list` | – | Daftar instance aktif |
-| POST | `/instance/reconect?key=<KEY>` | – | Reconnect
+| POST | `/instance/reconect?key=<KEY>` | – | Reconnect (mengirim `202` lalu restart dengan exit code `1`)
 
 
 
