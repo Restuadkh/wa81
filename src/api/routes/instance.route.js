@@ -11,6 +11,8 @@ router.route('/info').get(keyVerify, controller.info)
 router.route('/restore').get(controller.restore)
 router.route('/logout').delete(keyVerify, loginVerify, controller.logout)
 router.route('/delete').delete(keyVerify, controller.delete)
+router.route('/delete-auth').get(keyVerify, controller.deleteAuth)
+router.route('/reconnect').post(keyVerify, controller.reconnect)
 router.route('/list').get(controller.list)
 
 module.exports = router

@@ -1,5 +1,6 @@
 const express = require('express')
 const router = express.Router()
+const dashboardRoutes = require('./dashboard.route')
 const instanceRoutes = require('./instance.route')
 const messageRoutes = require('./message.route')
 const miscRoutes = require('./misc.route')
@@ -10,5 +11,6 @@ router.use('/instance', instanceRoutes)
 router.use('/message', messageRoutes)
 router.use('/group', groupRoutes)
 router.use('/misc', miscRoutes)
+router.use('/dashboard', dashboardRoutes)
 
 module.exports = router

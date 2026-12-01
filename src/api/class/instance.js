@@ -6,6 +6,7 @@ const {
     DisconnectReason,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys')
 const { unlinkSync } = require('fs')
 const { v4: uuidv4 } = require('uuid')
@@ -32,6 +33,63 @@ const {
 const myToken = require('../helper/myToken')
 const myWords = require('../helper/myWords')
 const MyGrpc2 = require('./P2gRpc')
+
+const VERSION_TTL_MS = 30 * 60 * 1000
+let versionCache = { at: 0, version: null, source: null }
+let versionPromise = null
+
+function isUsableVersion(version) {
+    return (
+        Array.isArray(version) &&
+        version.length >= 3 &&
+        version.every((n) => Number.isInteger(n) && n >= 0)
+    )
+}
+
+async function fetchVersionWithTimeout(fn, timeoutMs = 8000) {
+    let timer
+    try {
+        const result = await Promise.race([
+            fn(),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('timeout')), timeoutMs)
+            }),
+        ])
+        if (!isUsableVersion(result?.version)) {
+            throw new Error('Versi WA Web tidak valid')
+        }
+        return result.version
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+async function resolveVersion() {
+    if (versionCache.version && Date.now() - versionCache.at < VERSION_TTL_MS) {
+        return versionCache.version
+    }
+    // Satu permintaan versi untuk semua sesi yang start bersamaan.
+    versionPromise ??= (async () => {
+        const errors = []
+        for (const [source, fn] of [
+            ['wa-web', fetchLatestWaWebVersion],
+            ['baileys', fetchLatestBaileysVersion],
+        ]) {
+            try {
+                const version = await fetchVersionWithTimeout(fn)
+                versionCache = { at: Date.now(), version, source }
+                log.info({ version: version.join('.'), source }, 'Memakai versi WA Web')
+                return version
+            } catch (err) {
+                errors.push(`${source}: ${err.message}`)
+            }
+        }
+        throw new Error(errors.join('; ') || 'Tidak bisa mengambil versi WA')
+    })().finally(() => {
+        versionPromise = null
+    })
+    return versionPromise
+}
 
 class WhatsAppInstance {
     socketConfig = {
@@ -139,11 +197,17 @@ class WhatsAppInstance {
         this.authState = { state: state, saveCreds: saveCreds }
         this.socketConfig.auth = this.authState.state
         this.socketConfig.browser = Object.values(config.browser)
-        this.socketConfig.version = version
+        
+        try {
+            this.socketConfig.version = await resolveVersion()
+        } catch (err) {
+            log.warn({ err: err.message }, 'Tidak bisa mengambil versi WA terbaru, memakai versi bawaan Baileys')
+        }
         this.instance.sock = makeWASocket(this.socketConfig)
         await amQsend(
             `Wa81 init ...${sts}\ndf:${this.diskSts}\n${this.stsIniT}`
         )
+        
         await this.SendWebhook(
             `Wa81 ${sts} ${this.appState}\ndf: ${this.diskSts}`,
             { tm: cTimeStamp(), sn: new Date().getTime() },
@@ -219,11 +283,26 @@ class WhatsAppInstance {
         sock?.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update
 
-            console.log(
-                `${new Date().toLocaleString()} connection state: ${connection} |qr:${
-                    this.instance.qr
-                }`
-            )
+            // Simpan QR code jika tersedia
+            if (qr) {
+                this.instance.qrList = this.instance.qrList || []
+                this.instance.qrList.push(qr)
+                // Keep only last 3 QRs to prevent memory leak
+                if (this.instance.qrList.length > 3) {
+                    this.instance.qrList.shift()
+                }
+                this.instance.qrRetry++
+                console.log(`QR #${this.instance.qrRetry} received (${qr.length} chars)`)
+            }
+
+            // Update appState berdasarkan status koneksi
+            if (connection === 'open') {
+                this.appState = 'CONNECTED'
+            } else if (connection === 'connecting') {
+                this.appState = 'Connecting...' + (qr ? '| QR Available' : '')
+            } else if (qr && !connection) {
+                this.appState = 'Waiting for QR Scan'
+            }
 
             if (connection === 'connecting') {
                 this.con00++
