@@ -36,7 +36,7 @@ class Session {
         //     logger.error('Error restoring sessions')
         //     logger.error(e)
         // }
-        let key = 'wa-81-adm'
+        let key = config.authInstanceKey || 'wa-81-adm'
         try {
             const webhook = !config.webhookEnabled ? undefined : config.webhookEnabled
             const webhookUrl = !config.webhookUrl ? undefined : config.webhookUrl

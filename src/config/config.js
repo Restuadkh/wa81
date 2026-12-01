@@ -12,6 +12,17 @@ const RESTORE_SESSIONS_ON_START_UP = !!(
 
 const APP_URL = process.env.APP_URL || false
 
+// Instance utama yang dikelola lewat halaman /auth
+const AUTH_INSTANCE_KEY = process.env.AUTH_INSTANCE_KEY || 'wa-81-adm'
+
+// true => API /auth/* bisa diakses tanpa token (mis. dibatasi firewall)
+const AUTH_NO_TOKEN = !!(
+    process.env.AUTH_NO_TOKEN && process.env.AUTH_NO_TOKEN === 'true'
+)
+
+// Folder penyimpanan sesi WhatsApp (creds/app-state). Kosong = auto-deteksi.
+const SESSION_DIR = process.env.SESSION_DIR || ''
+
 const LOG_LEVEL = process.env.LOG_LEVEL || "info"
 
 const INSTANCE_MAX_RETRY_QR = process.env.INSTANCE_MAX_RETRY_QR || 2
@@ -49,6 +60,9 @@ module.exports = {
     token: TOKEN,
     restoreSessionsOnStartup: RESTORE_SESSIONS_ON_START_UP,
     appUrl: APP_URL,
+    authInstanceKey: AUTH_INSTANCE_KEY,
+    authNoToken: AUTH_NO_TOKEN,
+    sessionDir: SESSION_DIR,
     log: {
         level: LOG_LEVEL,
     },

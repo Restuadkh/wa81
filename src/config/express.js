@@ -12,6 +12,12 @@ app.use(express.json({ limit: '50mb' }))
 app.use(express.urlencoded({ extended: true }))
 app.set('view engine', 'ejs')
 app.set('views', path.join(__dirname, '../api/views'))
+
+// Halaman & aset reautentikasi. Halaman HTML-nya publik (tanpa data sensitif),
+// sedangkan seluruh API /auth/* tetap dilindungi Bearer token.
+app.use('/static', express.static(path.join(__dirname, '../api/public')))
+app.get('/auth', require('../api/controllers/auth.controller').page)
+
 global.WhatsAppInstances = {}
 
 const routes = require('../api/routes/')

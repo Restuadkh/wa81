@@ -8,7 +8,7 @@ const { Session } = require('../class/session')
 
 // Helper untuk hapus folder session secara rekursif
 async function removeSessionFolder(key) {
-    const sessionDir = path.join(process.cwd(), 'session', key)
+    const sessionDir = path.resolve('../session', key)
     try {
         await fsp.rm(sessionDir, { recursive: true, force: true })
         return true

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="id">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="robots" content="noindex, nofollow" />
+        <title>Reautentikasi WhatsApp - WA.81 Pendaftaran</title>
+        <link rel="stylesheet" href="/static/auth.css?v=20261130b" />
+    </head>
+    <body>
+        <div class="backdrop" aria-hidden="true">
+            <span class="blob blob-1"></span>
+            <span class="blob blob-2"></span>
+        </div>
+
+        <main class="wrap">
+            <header class="head">
+                <div class="brand">
+                    <div class="logo" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="24" height="24">
+                            <path
+                                fill="currentColor"
+                                d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.5-5.7c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.5.1l-.7.9c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.1-.2 0-.4.1-.5l.5-.6c.1-.1.1-.3.1-.4l-.7-1.6c-.1-.3-.3-.3-.5-.3h-.5c-.2 0-.5.1-.7.3-.7.7-.9 1.6-.7 2.5.3 1.3 1.2 2.8 2.6 4 1.7 1.5 3.4 2.1 4.6 2.2.9.1 1.8-.4 2.2-1.1.2-.4.2-.8.1-.9l-1.4-.5Z"
+                            />
+                        </svg>
+                    </div>
+                    <div>
+                        <h1>Reautentikasi WhatsApp</h1>
+                        <p>Session WA-Pendaftaran (wa-81-adm)</p>
+                    </div>
+                </div>
+                <div id="statusPill" class="pill pill-neutral">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span id="statusText">Memuat…</span>
+                </div>
+            </header>
+
+            <section id="tokenCard" class="card token-card hidden">
+                <div class="token-copy">
+                    <h2>Akses API</h2>
+                    <p>
+                        Masukkan token API (nilai <code>TOKEN</code> pada
+                        konfigurasi server) untuk mengelola sesi WhatsApp.
+                        Token hanya disimpan di tab ini.
+                    </p>
+                </div>
+                <form id="tokenForm" class="token-form">
+                    <input
+                        id="tokenInput"
+                        type="password"
+                        placeholder="Token API"
+                        autocomplete="off"
+                        spellcheck="false"
+                    />
+                    <button class="btn btn-secondary" type="submit">
+                        Simpan token
+                    </button>
+                </form>
+                <p id="tokenHint" class="hint hidden">
+                    Token tersimpan. Memuat status…
+                </p>
+            </section>
+
+            <section id="connectedCard" class="card connected hidden">
+                <div class="conn-info">
+                    <div class="avatar avatar-ok" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="26" height="26">
+                            <path
+                                fill="currentColor"
+                                d="m9.6 16.2-3.4-3.4 1.4-1.4 2 2 5.8-5.8 1.4 1.4-7.2 7.2Z"
+                            />
+                        </svg>
+                    </div>
+                    <div class="conn-text">
+                        <h2>Perangkat terhubung</h2>
+                        <p id="connectedName" class="conn-name">—</p>
+                        <p id="connectedJid" class="mono small">—</p>
+                    </div>
+                </div>
+                <div class="conn-actions">
+                    <button id="reauthBtn" class="btn btn-danger">
+                        Logout &amp; Pairing Ulang
+                    </button>
+                </div>
+            </section>
+
+            <section id="pairCard" class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>Hubungkan Perangkat</h2>
+                        <p id="pairSubtitle">
+                            Pindai QR atau gunakan kode pairing untuk
+                            menautkan nomor WhatsApp layanan.
+                        </p>
+                    </div>
+                </div>
+
+                <div id="alertBox" class="alert hidden" role="alert"></div>
+
+                <div class="tabs" role="tablist" aria-label="Metode pairing">
+                    <button
+                        id="tabQr"
+                        class="tab active"
+                        role="tab"
+                        aria-selected="true"
+                        aria-controls="qrPane"
+                        type="button"
+                    >
+                        QR Code
+                    </button>
+                    <button
+                        id="tabCode"
+                        class="tab"
+                        role="tab"
+                        aria-selected="false"
+                        aria-controls="codePane"
+                        type="button"
+                    >
+                        Kode Pairing
+                    </button>
+                </div>
+
+                <div id="qrPane" class="pane" role="tabpanel">
+                    <div class="qr-layout">
+                        <div class="qr-stage">
+                            <div id="qrIdle" class="qr-idle">
+                                <svg viewBox="0 0 24 24" width="38" height="38" aria-hidden="true">
+                                    <path
+                                        fill="currentColor"
+                                        d="M3 3h8v8H3V3Zm2 2v4h4V5H5Zm8-2h8v8h-8V3Zm2 2v4h4V5h-4ZM3 13h8v8H3v-8Zm2 2v4h4v-4H5Zm8-2h3v3h-3v-3Zm5 0h3v3h-3v-3Zm-5 5h3v3h-3v-3Zm5 0h3v3h-3v-3Z"
+                                    />
+                                </svg>
+                                <p>QR belum dimuat</p>
+                                <span>Klik <b>Mulai Pairing</b> untuk memulai sesi baru.</span>
+                            </div>
+                            <img id="qrImage" class="qr-img hidden" alt="QR code WhatsApp" />
+                            <div id="qrSpin" class="spinner hidden" aria-label="Memuat QR"></div>
+                        </div>
+                        <div class="qr-side">
+                            <ol class="steps">
+                                <li>
+                                    Buka <b>WhatsApp</b> di ponsel layanan.
+                                </li>
+                                <li>
+                                    Masuk <b>Pengaturan → Perangkat Tertaut →
+                                    Tautkan perangkat</b>.
+                                </li>
+                                <li>Arahkan kamera ke QR di samping.</li>
+                            </ol>
+                            <p id="qrTimerText" class="muted small"></p>
+                            <div class="row">
+                                <button id="startQrBtn" class="btn btn-primary">
+                                    Mulai Pairing
+                                </button>
+                            </div>
+                            <p class="muted small">
+                                Sesi lama akan dihapus saat pairing baru
+                                dimulai.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="codePane" class="pane hidden" role="tabpanel">
+                    <div class="code-layout">
+                        <div class="code-side">
+                            <form id="codeForm" class="code-form">
+                                <label for="phoneInput"
+                                    >Nomor WhatsApp perangkat</label
+                                >
+                                <div class="input-row">
+                                    <input
+                                        id="phoneInput"
+                                        type="tel"
+                                        inputmode="numeric"
+                                        placeholder="08xxxxxxxxxx"
+                                        autocomplete="tel"
+                                        spellcheck="false"
+                                    />
+                                    <button
+                                        id="codeBtn"
+                                        class="btn btn-primary"
+                                        type="submit"
+                                    >
+                                        Minta Kode
+                                    </button>
+                                </div>
+                                <p class="muted small">
+                                    Gunakan nomor yang akan dijadikan hotline.
+                                </p>
+                            </form>
+
+                            <div id="codeBox" class="code-box hidden">
+                                <span class="code-label">Kode pairing</span>
+                                <span id="codeValue" class="code-value">--------</span>
+                                <button
+                                    id="copyCodeBtn"
+                                    class="btn btn-ghost"
+                                    type="button"
+                                >
+                                    Salin
+                                </button>
+                                <p id="codeTimer" class="muted small"></p>
+                            </div>
+
+                            <ol class="steps">
+                                <li>Buka <b>WhatsApp</b> di ponsel layanan.</li>
+                                <li>
+                                    Masuk <b>Pengaturan → Perangkat Tertaut →
+                                    Tautkan perangkat</b>.
+                                </li>
+                                <li>
+                                    Pilih <b>Tautkan dengan nomor telepon</b>,
+                                    lalu masukkan kode di atas.
+                                </li>
+                            </ol>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="actions">
+                    <button id="restoreBtn" class="btn btn-secondary hidden">
+                        Sambungkan sesi tersimpan
+                    </button>
+                    <button id="cancelBtn" class="btn btn-ghost hidden">
+                        Batalkan pairing
+                    </button>
+                </div>
+            </section>
+
+            <section id="historyCard" class="card history-card">
+                <div class="card-head">
+                    <div>
+                        <h2>Riwayat Pesan Terakhir</h2>
+                        <p>
+                            Pesan keluar yang tercatat di server untuk perangkat
+                            ini.
+                        </p>
+                    </div>
+                    <button
+                        id="historyRefreshBtn"
+                        class="btn btn-ghost"
+                        type="button"
+                    >
+                        Muat Ulang
+                    </button>
+                </div>
+
+                <div
+                    id="historyError"
+                    class="alert alert-error hidden"
+                    role="alert"
+                ></div>
+                <p id="historyEmpty" class="history-empty hidden">
+                    Belum ada riwayat pesan untuk perangkat ini.
+                </p>
+                <p id="historyLoading" class="history-empty">
+                    Memuat riwayat pesan…
+                </p>
+
+                <ul
+                    id="historyList"
+                    class="history-list"
+                    aria-live="polite"
+                ></ul>
+                <p id="historyMeta" class="muted small history-meta"></p>
+            </section>
+
+            <footer class="foot">
+                <p id="lastError" class="muted small" role="status"></p>
+                <p class="muted small">
+                    Halaman ini hanya untuk operator WA-Pendaftaran. Jangan
+                    bagikan QR atau kode pairing.
+                </p>
+            </footer>
+        </main>
+
+        <dialog id="confirmDialog" class="dialog">
+            <form method="dialog" class="dialog-body">
+                <h3 id="confirmTitle">Konfirmasi</h3>
+                <p id="confirmMessage"></p>
+                <div class="dialog-actions">
+                    <button
+                        id="confirmCancel"
+                        class="btn btn-ghost"
+                        value="cancel"
+                        type="submit"
+                    >
+                        Batal
+                    </button>
+                    <button
+                        id="confirmOk"
+                        class="btn btn-danger"
+                        value="ok"
+                        type="submit"
+                    >
+                        Lanjutkan
+                    </button>
+                </div>
+            </form>
+        </dialog>
+
+        <script src="/static/auth.js?v=20261130b"></script>
+    </body>
+</html>

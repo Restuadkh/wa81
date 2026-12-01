@@ -105,6 +105,9 @@ class WhatsAppInstance {
     allowWebhook = undefined
     webhook = undefined
     appState = 'Init Service'
+    pairingMode = false
+    suppressReconnect = false
+    reconnecting = false
     xConnState = true
     stsIniT = new Date().toISOString()
     con00 = 0
@@ -159,8 +162,15 @@ class WhatsAppInstance {
         key: this.key,
         chats: [],
         qr: '',
+        qrList: [],
         messages: [],
         qrRetry: 0,
+        pairingCode: '',
+        pairingPhone: null,
+        pairingAt: null,
+        pairingError: null,
+        lastError: null,
+        startedAt: null,
         customWebhook: '',
     }
 
@@ -179,7 +189,161 @@ class WhatsAppInstance {
         }
     }
 
+    authDir() {
+        // Kandidat folder sesi, urut prioritas:
+        // 1) SESSION_DIR di .env  2) <cwd>/session  3) ../session (dipakai init())
+        const candidates = []
+        if (config.sessionDir) candidates.push(path.resolve(config.sessionDir, this.key))
+        candidates.push(path.join(process.cwd(), 'session', this.key))
+        candidates.push(path.resolve('../session', this.key))
+        for (const dir of candidates) {
+            try {
+                if (fs.existsSync(path.join(dir, 'creds.json'))) return dir
+            } catch {
+                /* lanjut kandidat berikutnya */
+            }
+        }
+        return candidates[0]
+    }
+
+    // Sesi dianggap ada bila creds.json berisi akun yang benar-benar tertaut.
+    hasSession() {
+        try {
+            const file = path.join(this.authDir(), 'creds.json')
+            if (!fs.existsSync(file)) return false
+            const creds = JSON.parse(fs.readFileSync(file, 'utf8'))
+            return !!(creds.account || creds.registered)
+        } catch {
+            return false
+        }
+    }
+
+    clearQrState() {
+        if (this.instance.qrTimer) {
+            clearInterval(this.instance.qrTimer)
+            this.instance.qrTimer = null
+        }
+        this.instance.qr = ''
+        this.instance.qrList = []
+        this.instance.qrRetry = 0
+        this.instance.lastQrAt = null
+        this.instance.timercountdown = 'QRcode expired'
+    }
+
+    // Lepas listener event socket (agar logout manual tidak memicu handler lama).
+    detachSocket() {
+        try {
+            this.instance.sock?.ev?.removeAllListeners?.()
+        } catch {
+            /* ignore */
+        }
+    }
+
+    // Tutup socket lama tanpa memicu auto-reconnect (listener dilepas lebih dulu).
+    async stopSocket() {
+        const sock = this.instance.sock
+        this.instance.sock = null
+        if (!sock) return
+        try {
+            sock.ev?.removeAllListeners?.()
+        } catch {
+            /* ignore */
+        }
+        try {
+            sock.ws?.close?.()
+        } catch {
+            /* ignore */
+        }
+        try {
+            if (typeof sock.end === 'function') sock.end(undefined)
+        } catch {
+            /* ignore */
+        }
+    }
+
+    // Hapus sesi tersimpan + hentikan socket. Dipakai untuk logout / pairing ulang.
+    async resetAuth() {
+        this.suppressReconnect = true
+        this.pairingMode = false
+        this.reconnecting = false
+        this.clearQrState()
+        await this.stopSocket()
+        this.instance.online = false
+        this.instance.pairingCode = ''
+        this.instance.pairingPhone = null
+        this.instance.pairingAt = null
+        this.instance.pairingError = null
+        this.instance.lastError = null
+        this.instance.startedAt = null
+        this.appState = 'Reset'
+        try {
+            await fsp.rm(this.authDir(), { recursive: true, force: true })
+            logger.info(`[${this.key}] folder sesi dihapus (reset)`)
+        } catch (e) {
+            logger.warn(`[${this.key}] gagal hapus folder sesi: ${e.message}`)
+        }
+        this.suppressReconnect = false
+    }
+
+    // Mulai sesi pairing baru: bersihkan kredensial lama lalu buka socket tanpa login.
+    async beginPairing() {
+        this.suppressReconnect = true
+        await this.resetAuth()
+        this.suppressReconnect = false
+        this.pairingMode = true
+        this.instance.startedAt = Date.now()
+        await this.init()
+        this.pairingMode = true
+        return this
+    }
+
+    // Tunggu koneksi websocket + handshake Noise siap sebelum mengirim pairing code.
+    async waitForSocketOpen(timeoutMs = 20000) {
+        const started = Date.now()
+        let openedAt = 0
+        while (Date.now() - started < timeoutMs) {
+            if (this.instance.online) return true
+            if (this.instance.lastQrAt && this.instance.lastQrAt >= started)
+                return true
+            if (!openedAt && this.instance.sock?.ws?.isOpen)
+                openedAt = Date.now()
+            if (openedAt && Date.now() - openedAt >= 2000) return true
+            await sleep(200)
+        }
+        return false
+    }
+
+    // Minta kode pairing 8 digit untuk nomor tertentu (format: 628xxxx, tanpa +).
+    async requestPairing(phoneNumber) {
+        if (!this.instance.sock) await this.beginPairing()
+        this.pairingMode = true
+        try {
+            if (!this.instance.pairingCode) {
+                const ready = await this.waitForSocketOpen()
+                if (!ready)
+                    throw new Error(
+                        'Koneksi ke WhatsApp belum siap. Coba minta kode lagi.'
+                    )
+            }
+            const code = await this.instance.sock.requestPairingCode(
+                phoneNumber
+            )
+            this.instance.pairingCode = code
+            this.instance.pairingPhone = phoneNumber
+            this.instance.pairingAt = Date.now()
+            this.instance.pairingError = null
+            this.instance.lastError = null
+            logger.info(`[${this.key}] pairing code diminta untuk ${phoneNumber}`)
+            return code
+        } catch (e) {
+            this.instance.pairingError = e.message
+            logger.error(`[${this.key}] gagal request pairing code: ${e.message}`)
+            throw e
+        }
+    }
+
     async init(sts = '') {
+        await this.stopSocket()
         if (sts === '') {
             await this.getBlackList()
             this.lsXmsg = []
@@ -191,7 +355,7 @@ class WhatsAppInstance {
         const { version, isLatest } = await fetchLatestBaileysVersion()
         // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
         const { state, saveCreds } = await useMultiFileAuthState(
-            '../session/' + this.key
+            this.authDir()
         )
 
         this.authState = { state: state, saveCreds: saveCreds }
@@ -298,6 +462,9 @@ class WhatsAppInstance {
             // Update appState berdasarkan status koneksi
             if (connection === 'open') {
                 this.appState = 'CONNECTED'
+                this.pairingMode = false
+                this.instance.pairingCode = ''
+                this.instance.pairingError = null
             } else if (connection === 'connecting') {
                 this.appState = 'Connecting...' + (qr ? '| QR Available' : '')
             } else if (qr && !connection) {
@@ -373,6 +540,10 @@ class WhatsAppInstance {
             } else if (connection === 'close') {
                 this.instance.online = false
                 this.con00 = 0
+                if (this.suppressReconnect) {
+                    logger.info('connection.close diabaikan (reset pairing)')
+                    return
+                }
                 await this.SendWebhook(
                     `Wa81.close.${lastDisconnect?.error?.output?.statusCode}`,
                     { connection: connection },
@@ -573,7 +744,22 @@ class WhatsAppInstance {
                 QRCode.toDataURL(qr).then((url) => {
                     this.xConnState = false
                     this.instance.qr = url
+                    this.instance.lastQrAt = Date.now()
                     this.instance.qrRetry++
+                    // Hitung mundur 60 detik sampai QR digantikan yang baru.
+                    let countdown = 60
+                    this.instance.timercountdown = countdown
+                    if (this.instance.qrTimer) clearInterval(this.instance.qrTimer)
+                    this.instance.qrTimer = setInterval(() => {
+                        countdown--
+                        this.instance.timercountdown = countdown
+                        if (countdown <= 0) {
+                            clearInterval(this.instance.qrTimer)
+                            this.instance.qrTimer = null
+                            this.instance.qr = ''
+                            this.instance.timercountdown = 'QRcode expired'
+                        }
+                    }, 1000)
                     this.__NoteSet(this.key, {
                         s_qr: cTimeStamp(),
                         xConnState: this.xConnState,
@@ -584,6 +770,8 @@ class WhatsAppInstance {
                         // remove all events
                         this.instance.sock.ev.removeAllListeners()
                         this.instance.qr = ''
+                        this.instance.lastError =
+                            'QR berkali-kali tidak discan, koneksi dihentikan'
                         logger.info('socket connection terminated')
                         amQsend(
                             '⚡️ WA-Pendaftaran connection terminated.',
