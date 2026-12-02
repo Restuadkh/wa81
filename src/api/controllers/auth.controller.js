@@ -1,5 +1,3 @@
-const fs = require('fs')
-const path = require('path')
 const config = require('../../config/config')
 const { WhatsAppInstance } = require('../class/instance')
 const sleep = require('../helper/sleep')
@@ -51,7 +49,9 @@ function serialize(instance) {
         lastError: i.lastError || null,
         startedAt: i.startedAt || null,
         user:
-            online && user ? { id: user.id || null, name: user.name || null } : null,
+            online && user
+                ? { id: user.id || null, name: user.name || null }
+                : null,
     }
 }
 
@@ -69,9 +69,64 @@ exports.page = (req, res) => res.render('auth')
 exports.status = (req, res) => {
     return res.json({
         error: false,
-        tokenRequired: !!config.token && !config.authNoToken,
         data: serialize(getInstance(false)),
     })
+}
+
+// Identitas perangkat ini. Catatan: instance berjalan SEBAGAI perangkat
+// tertaut (companion) dari nomor utama, jadi hanya perangkat sesi ini yang
+// dapat dilihat/dilepas. Perangkat lain (HP utama) dikelola dari WhatsApp HP.
+exports.devices = (req, res) => {
+    try {
+        const instance = getInstance(false)
+        const creds = instance?.authState?.state?.creds || null
+        const me = creds?.me || instance?.instance?.sock?.user || null
+        const full = me?.id || null // mis. 6289676045712:11@s.whatsapp.net
+        let phone = null
+        let deviceId = null
+        if (full) {
+            const bare = String(full).split('@')[0]
+            const m = bare.match(/^(\d+)(?::(\d+))?$/)
+            if (m) {
+                phone = m[1]
+                deviceId = m[2] != null ? Number(m[2]) : 0
+            }
+        }
+        const browser = Array.isArray(config.browser)
+            ? config.browser
+            : [
+                  config.browser?.platform,
+                  config.browser?.browser,
+                  config.browser?.version,
+              ]
+        const list = []
+        if (me) {
+            list.push({
+                jid: full,
+                phone,
+                deviceId,
+                kind: deviceId && deviceId !== 0 ? 'companion' : 'primary',
+                name: me.name || null,
+                platform: creds?.platform || browser[1] || null,
+                appVersion: browser[2] || null,
+                online: !!(instance && instance.instance?.online),
+                isCurrent: true,
+            })
+        }
+        return res.json({
+            error: false,
+            // companion tidak dapat menghapus perangkat SAUDARANYA via Baileys;
+            // hanya perangkat sesi ini yang bisa dilepas (logout).
+            canRemoveOtherDevices: false,
+            note: list.length
+                ? 'Ini adalah perangkat tertaut (WhatsApp Web/Companion). Untuk melepas perangkat lain, kelola dari WhatsApp di HP utama.'
+                : 'Belum ada sesi tertaut yang aktif.',
+            data: list,
+        })
+    } catch (e) {
+        logger.error(`gagal memuat daftar perangkat: ${e.message}`)
+        return res.status(500).json({ error: true, message: e.message })
+    }
 }
 
 const STATUS_LABELS = {
@@ -261,6 +316,7 @@ exports.restore = async (req, res, next) => {
             })
         }
         instance.pairingMode = false
+        instance.suppressReconnect = false
         instance.instance.startedAt = Date.now()
         await instance.init()
         return res.json({
@@ -306,6 +362,43 @@ exports.cancel = async (req, res, next) => {
         return res.json({
             error: false,
             message: 'Sesi pairing dibatalkan.',
+            data: serialize(instance),
+        })
+    } catch (e) {
+        next(e)
+    }
+}
+
+// Putuskan koneksi SAAT INI tanpa menghapus kredensial.
+// Sesi tetap tersimpan, auto-reconnect dihentikan. Tombol "Sambungkan" (restore)
+// bisa menghubungkannya kembali tanpa scan ulang.
+exports.disconnect = async (req, res, next) => {
+    try {
+        const instance = getInstance(false)
+        if (!instance) {
+            return res.json({
+                error: false,
+                message: 'Instance belum aktif.',
+                data: serialize(null),
+            })
+        }
+        // suppressReconnect agar handler connection:'close' tidak auto-reconnect.
+        instance.suppressReconnect = true
+        instance.detachSocket()
+        try {
+            await instance.stopSocket()
+        } catch (e) {
+            logger.warn(`stopSocket saat disconnect: ${e.message}`)
+        }
+        instance.instance.online = false
+        instance.appState = 'Disconnected (manual)'
+        instance.pairingMode = false
+        instance.clearQrState()
+        logger.info(`[${instanceKey()}] koneksi diputuskan (sesi disimpan)`)
+        return res.json({
+            error: false,
+            message:
+                'Koneksi diputuskan. Sesi tetap tersimpan — klik "Sambungkan" untuk online lagi.',
             data: serialize(instance),
         })
     } catch (e) {

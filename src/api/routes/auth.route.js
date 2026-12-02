@@ -1,21 +1,20 @@
 const express = require('express')
 const controller = require('../controllers/auth.controller')
-const tokenCheck = require('../middlewares/tokenCheck')
-const config = require('../../config/config')
 
 const router = express.Router()
 
-// Endpoint reautentikasi selalu meminta token bila TOKEN diisi,
-// meskipun PROTECT_ROUTES=false (mencegah orang lain mengambil alih nomor).
-// Kecuali AUTH_NO_TOKEN=true — akses dibatasi lewat firewall / reverse proxy.
-if (config.token && !config.authNoToken) router.use(tokenCheck)
-
+// Halaman /auth memang sengaja TANPA bearer token (di-mount sebelum tokenCheck
+// global di express.js). Pembatasan akses dilakukan lewat firewall / reverse
+// proxy. Mekanisme bearer untuk seluruh API lainnya tetap utuh.
+router.get('/', controller.page)
 router.get('/status', controller.status)
+router.get('/devices', controller.devices)
 router.get('/messages', controller.messages)
 router.post('/start', controller.start)
 router.post('/pairing-code', controller.pairingCode)
 router.post('/restore', controller.restore)
 router.post('/cancel', controller.cancel)
+router.post('/disconnect', controller.disconnect)
 router.post('/logout', controller.logout)
 
 module.exports = router

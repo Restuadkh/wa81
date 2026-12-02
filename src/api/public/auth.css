@@ -291,6 +291,67 @@ input:focus {
     gap: 10px;
 }
 
+/* Daftar perangkat tertaut */
+.device-list {
+    list-style: none;
+    margin: 4px 0 6px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.device-list:empty {
+    margin: 0;
+}
+
+.device-item {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+        'name status'
+        'meta meta';
+    align-items: center;
+    gap: 2px 12px;
+    padding: 12px 14px;
+    background: var(--brand-soft);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+
+.device-name {
+    grid-area: name;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.device-meta {
+    grid-area: meta;
+    font-size: 0.82rem;
+    color: var(--muted);
+    word-break: break-all;
+}
+
+.device-status {
+    grid-area: status;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 3px 10px;
+    border-radius: 999px;
+}
+
+.device-online {
+    color: var(--ok);
+    background: var(--ok-soft);
+}
+
+.device-off {
+    color: var(--muted);
+    background: #f0f4f4;
+}
+
 /* Buttons */
 .btn {
     appearance: none;

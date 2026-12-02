@@ -13,10 +13,11 @@ app.use(express.urlencoded({ extended: true }))
 app.set('view engine', 'ejs')
 app.set('views', path.join(__dirname, '../api/views'))
 
-// Halaman & aset reautentikasi. Halaman HTML-nya publik (tanpa data sensitif),
-// sedangkan seluruh API /auth/* tetap dilindungi Bearer token.
+// Halaman & aset reautentikasi. Sengaja dibuka TANPA bearer token
+// (di-mount sebelum tokenCheck global). Aset statis + seluruh /auth/*
+// dilayani di sini. Pembatasan akses dilakukan lewat firewall / reverse proxy.
 app.use('/static', express.static(path.join(__dirname, '../api/public')))
-app.get('/auth', require('../api/controllers/auth.controller').page)
+app.use('/auth', require('../api/routes/auth.route'))
 
 global.WhatsAppInstances = {}
 

@@ -2,7 +2,6 @@
 ;(function () {
     'use strict'
 
-    var TOKEN_KEY = 'wa81_auth_token'
     var CODE_TTL_MS = 120 * 1000
     var POLL_MS = 3000
     var HISTORY_LIMIT = 8
@@ -12,14 +11,12 @@
     var ids = [
         'statusPill',
         'statusText',
-        'tokenCard',
-        'tokenForm',
-        'tokenInput',
-        'tokenHint',
         'connectedCard',
         'connectedName',
         'connectedJid',
-        'reauthBtn',
+        'deviceList',
+        'disconnectBtn',
+        'logoutBtn',
         'pairCard',
         'pairSubtitle',
         'alertBox',
@@ -59,23 +56,15 @@
     })
 
     var state = null
-    var token = ''
-    var needsToken = false
-    var tokenErrorShown = false
     var polling = false
     var historyFetching = false
     var busy = false
-
-    try {
-        token = sessionStorage.getItem(TOKEN_KEY) || ''
-    } catch (e) {
-        token = ''
-    }
 
     /* ------------------------------------------------------------------ */
     /* API                                                                 */
     /* ------------------------------------------------------------------ */
 
+    // Halaman /auth sengaja tanpa bearer token (lihat src/api/routes/auth.route.js).
     function api(path, options) {
         options = options || {}
         var headers = {}
@@ -88,7 +77,6 @@
             headers['Content-Type'] = 'application/json'
             init.body = JSON.stringify(options.body)
         }
-        if (token) headers.Authorization = 'Bearer ' + token
 
         return fetch('/auth' + path, init).then(function (res) {
             return res
@@ -97,14 +85,6 @@
                     return {}
                 })
                 .then(function (payload) {
-                    if (res.status === 403) {
-                        var err = new Error(
-                            payload.message ||
-                                'Token API tidak valid atau belum diisi.'
-                        )
-                        err.status = 403
-                        throw err
-                    }
                     if (!res.ok || payload.error) {
                         var e = new Error(
                             payload.message ||
@@ -142,27 +122,14 @@
         el.lastError.textContent = message || ''
     }
 
-    function showTokenCard(show) {
-        el.tokenCard.classList.toggle('hidden', !show)
-        if (show) {
-            el.tokenHint.classList.add('hidden')
-            window.setTimeout(function () {
-                try {
-                    el.tokenInput.focus()
-                } catch (e) {
-                    /* ignore */
-                }
-            }, 40)
-        }
-    }
-
     function updateBusy() {
         ;[
             el.startQrBtn,
             el.codeBtn,
             el.restoreBtn,
             el.cancelBtn,
-            el.reauthBtn,
+            el.disconnectBtn,
+            el.logoutBtn,
         ].forEach(function (btn) {
             if (btn) btn.disabled = busy
         })
@@ -212,14 +179,61 @@
     }
 
     /* ------------------------------------------------------------------ */
+    /* Perangkat tertaut                                                   */
+    /* ------------------------------------------------------------------ */
+
+    function renderDevices(payload) {
+        if (!el.deviceList) return
+        var list =
+            (payload && Array.isArray(payload.data) && payload.data) || []
+        el.deviceList.textContent = ''
+        list.forEach(function (d) {
+            var li = document.createElement('li')
+            li.className = 'device-item'
+
+            var name = document.createElement('span')
+            name.className = 'device-name'
+            name.textContent = d.name || 'Perangkat'
+
+            var meta = document.createElement('span')
+            meta.className = 'device-meta mono'
+            var tag = d.kind === 'companion' ? 'companion' : 'primary'
+            meta.textContent =
+                (d.phone || formatJid(d.jid)) +
+                (d.deviceId ? ':' + d.deviceId : '') +
+                ' • ' +
+                tag +
+                (d.platform ? ' • ' + d.platform : '')
+
+            var badge = document.createElement('span')
+            badge.className =
+                'device-status ' + (d.online ? 'device-online' : 'device-off')
+            badge.textContent = d.online ? 'online' : 'offline'
+
+            li.appendChild(name)
+            li.appendChild(meta)
+            li.appendChild(badge)
+            el.deviceList.appendChild(li)
+        })
+    }
+
+    function fetchDevices() {
+        return api('/devices')
+            .then(function (res) {
+                renderDevices(res)
+            })
+            .catch(function () {
+                renderDevices({ data: [] })
+            })
+    }
+
+    /* ------------------------------------------------------------------ */
     /* Render                                                              */
     /* ------------------------------------------------------------------ */
 
     function render(data) {
         state = data || {}
         var online = !!state.online
-
-        if (!needsToken) showTokenCard(false)
 
         if (online) {
             setPill('ok', 'Terhubung')
@@ -250,7 +264,7 @@
                 'Sesi pairing aktif. Selesaikan penautan dari ponsel Anda.'
         } else if (state.sessionExists) {
             el.pairSubtitle.textContent =
-                'Sesi tersimpan tetapi belum terhubung. Sambungkan ulang, atau mulai pairing baru.'
+                'Sesi tersimpan tetapi belum terhubung. Klik “Sambungkan” untuk online tanpa scan ulang.'
         } else {
             el.pairSubtitle.textContent =
                 'Pindai QR atau gunakan kode pairing untuk menautkan nomor WhatsApp layanan.'
@@ -292,6 +306,7 @@
         }
 
         el.cancelBtn.classList.toggle('hidden', !(state.pairingMode && !online))
+        // Tombol "Sambungkan" hanya muncul saat offline dan sesi masih tersimpan.
         el.restoreBtn.classList.toggle(
             'hidden',
             !(!online && state.sessionExists && !state.pairingMode)
@@ -474,13 +489,6 @@
                 renderHistory(res)
             })
             .catch(function (err) {
-                if (err.status === 403) {
-                    el.historyLoading.classList.add('hidden')
-                    el.historyEmpty.textContent =
-                        'Token API diperlukan untuk memuat riwayat pesan.'
-                    el.historyEmpty.classList.remove('hidden')
-                    return
-                }
                 el.historyLoading.classList.add('hidden')
                 el.historyList.textContent = ''
                 el.historyEmpty.classList.add('hidden')
@@ -505,26 +513,9 @@
         polling = true
         return api('/status')
             .then(function (res) {
-                needsToken = false
-                tokenErrorShown = false
                 render(res.data)
             })
             .catch(function (err) {
-                if (err.status === 403) {
-                    needsToken = true
-                    showTokenCard(true)
-                    setPill('off', 'Butuh token')
-                    if (!tokenErrorShown) {
-                        tokenErrorShown = true
-                        setAlert(
-                            token
-                                ? 'Token API tidak valid. Periksa kembali nilai TOKEN di server.'
-                                : 'Token API diperlukan untuk mengelola sesi WhatsApp.',
-                            'warn'
-                        )
-                    }
-                    return
-                }
                 if (!opts.silent)
                     setLastError('Gagal memuat status: ' + err.message)
                 if (!state) setPill('off', 'Tidak dapat terhubung')
@@ -544,16 +535,16 @@
         var hasSession = !!(state && state.sessionExists)
         var prompt = isOnline
             ? {
-                  title: 'Logout & pairing ulang?',
+                  title: 'Mulai pairing baru?',
                   message:
-                      'Perangkat WhatsApp saat ini terhubung. Melanjutkan akan memutus perangkat dan menghapus sesi tersimpan, lalu menampilkan QR/kode pairing baru.',
+                      'Perangkat WhatsApp saat ini terhubung. Melanjutkan akan logout dari perangkat, menghapus sesi tersimpan, lalu menampilkan QR/kode pairing baru. Untuk sekadar jeda, gunakan “Putuskan Koneksi”.',
                   confirmText: 'Logout & Pairing',
               }
             : hasSession
             ? {
                   title: 'Mulai pairing baru?',
                   message:
-                      'Sesi tersimpan akan dihapus dan diganti dengan sesi pairing baru. Lanjutkan?',
+                      'Sesi tersimpan akan dihapus dan diganti dengan sesi pairing baru. Jika hanya ingin online lagi, gunakan “Sambungkan”. Lanjutkan pairing baru?',
                   confirmText: 'Mulai Pairing',
               }
             : null
@@ -584,6 +575,7 @@
         })
     }
 
+    // Reconnect: terpisah dari disconnect/logout, tidak menghapus kredensial.
     function handleRestore() {
         if (busy) return
         busy = true
@@ -600,6 +592,63 @@
                 busy = false
                 updateBusy()
             })
+    }
+
+    // Putuskan koneksi, sesi TETAP tersimpan.
+    function handleDisconnect() {
+        if (busy) return
+        confirmAction({
+            title: 'Putuskan koneksi?',
+            message:
+                'Sesi WhatsApp akan dihentikan sementara. Kredensial tidak dihapus, sehingga bisa disambungkan kembali tanpa scan QR.',
+            confirmText: 'Putuskan Koneksi',
+        }).then(function (ok) {
+            if (!ok) return
+            busy = true
+            updateBusy()
+            api('/disconnect', { method: 'POST' })
+                .then(function (res) {
+                    setAlert(res.message || 'Koneksi diputuskan.', 'info')
+                    return refresh({ silent: true })
+                })
+                .catch(function (err) {
+                    setAlert(err.message, 'error')
+                })
+                .finally(function () {
+                    busy = false
+                    updateBusy()
+                    fetchDevices()
+                })
+        })
+    }
+
+    // Logout: melepas perangkat tertaut + hapus sesi.
+    function handleLogout() {
+        if (busy) return
+        confirmAction({
+            title: 'Logout perangkat ini?',
+            message:
+                'Perangkat tertaut (WhatsApp Web/Companion) ini akan dilepas dari akun WhatsApp dan seluruh kredensialnya dihapus. Anda harus scan QR / kode pairing lagi untuk menghubungkan kembali.',
+            confirmText: 'Logout',
+        }).then(function (ok) {
+            if (!ok) return
+            busy = true
+            updateBusy()
+            api('/logout', { method: 'POST' })
+                .then(function (res) {
+                    setAlert(res.message || 'Perangkat di-logout.', 'info')
+                    renderDevices({ data: [] })
+                    return refresh({ silent: true })
+                })
+                .catch(function (err) {
+                    setAlert(err.message, 'error')
+                })
+                .finally(function () {
+                    busy = false
+                    updateBusy()
+                    fetchDevices()
+                })
+        })
     }
 
     function handleCancel() {
@@ -629,7 +678,7 @@
     }
 
     function handleCodeRequest(event) {
-        event.preventDefault()
+        if (event) event.preventDefault()
         if (busy) return
         var phone = (el.phoneInput.value || '').trim()
         var digits = phone.replace(/\D/g, '')
@@ -738,26 +787,6 @@
     /* Events & bootstrap                                                  */
     /* ------------------------------------------------------------------ */
 
-    el.tokenForm.addEventListener('submit', function (event) {
-        event.preventDefault()
-        token = (el.tokenInput.value || '').trim()
-        try {
-            if (token) sessionStorage.setItem(TOKEN_KEY, token)
-            else sessionStorage.removeItem(TOKEN_KEY)
-        } catch (e) {
-            /* ignore */
-        }
-        if (!token) {
-            setAlert('Token tidak boleh kosong.', 'error')
-            return
-        }
-        needsToken = false
-        el.tokenHint.classList.remove('hidden')
-        setAlert('Token disimpan. Memuat status…', 'info')
-        refresh()
-        fetchHistory()
-    })
-
     el.tabQr.addEventListener('click', function () {
         selectTab('qr')
     })
@@ -767,8 +796,9 @@
     })
     el.startQrBtn.addEventListener('click', handleStart)
     el.historyRefreshBtn.addEventListener('click', fetchHistory)
-    el.reauthBtn.addEventListener('click', handleStart)
     el.restoreBtn.addEventListener('click', handleRestore)
+    el.disconnectBtn.addEventListener('click', handleDisconnect)
+    el.logoutBtn.addEventListener('click', handleLogout)
     el.cancelBtn.addEventListener('click', handleCancel)
     el.codeForm.addEventListener('submit', handleCodeRequest)
     el.copyCodeBtn.addEventListener('click', handleCopyCode)
@@ -777,13 +807,10 @@
         el.qrSpin.classList.remove('hidden')
     })
 
-    // Jangan tampilkan form token di sini: biarkan /auth/status yang menentukan.
-    // Bila AUTH_NO_TOKEN=true, status sukses tanpa token dan form tak pernah muncul.
-    if (token) el.tokenInput.value = token
-
     selectTab('qr')
     refresh()
     fetchHistory()
+    fetchDevices()
     window.setInterval(function () {
         if (document.visibilityState === 'visible') refresh({ silent: true })
     }, POLL_MS)

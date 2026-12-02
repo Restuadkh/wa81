@@ -5,7 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="robots" content="noindex, nofollow" />
         <title>Reautentikasi WhatsApp - WA.81 Pendaftaran</title>
-        <link rel="stylesheet" href="/static/auth.css?v=20261130b" />
+        <link rel="stylesheet" href="/static/auth.css?v=20261201a" />
     </head>
     <body>
         <div class="backdrop" aria-hidden="true">
@@ -35,32 +35,6 @@
                 </div>
             </header>
 
-            <section id="tokenCard" class="card token-card hidden">
-                <div class="token-copy">
-                    <h2>Akses API</h2>
-                    <p>
-                        Masukkan token API (nilai <code>TOKEN</code> pada
-                        konfigurasi server) untuk mengelola sesi WhatsApp.
-                        Token hanya disimpan di tab ini.
-                    </p>
-                </div>
-                <form id="tokenForm" class="token-form">
-                    <input
-                        id="tokenInput"
-                        type="password"
-                        placeholder="Token API"
-                        autocomplete="off"
-                        spellcheck="false"
-                    />
-                    <button class="btn btn-secondary" type="submit">
-                        Simpan token
-                    </button>
-                </form>
-                <p id="tokenHint" class="hint hidden">
-                    Token tersimpan. Memuat status…
-                </p>
-            </section>
-
             <section id="connectedCard" class="card connected hidden">
                 <div class="conn-info">
                     <div class="avatar avatar-ok" aria-hidden="true">
@@ -77,11 +51,20 @@
                         <p id="connectedJid" class="mono small">—</p>
                     </div>
                 </div>
+                <ul id="deviceList" class="device-list" aria-live="polite"></ul>
                 <div class="conn-actions">
-                    <button id="reauthBtn" class="btn btn-danger">
-                        Logout &amp; Pairing Ulang
+                    <button id="disconnectBtn" class="btn btn-secondary">
+                        Putuskan Koneksi
+                    </button>
+                    <button id="logoutBtn" class="btn btn-danger">
+                        Logout / Putuskan Tautan
                     </button>
                 </div>
+                <p class="hint small">
+                    <b>Putuskan Koneksi</b> menghentikan sesi tanpa menghapus
+                    kredensial (bisa “Sambungkan” lagi). <b>Logout</b> melepas
+                    perangkat tertaut ini dari WhatsApp HP &amp; menghapus sesi.
+                </p>
             </section>
 
             <section id="pairCard" class="card">
@@ -300,6 +283,6 @@
             </form>
         </dialog>
 
-        <script src="/static/auth.js?v=20261130b"></script>
+        <script src="/static/auth.js?v=20261201a"></script>
     </body>
 </html>
