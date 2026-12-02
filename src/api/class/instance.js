@@ -344,6 +344,7 @@ class WhatsAppInstance {
 
     async init(sts = '') {
         await this.stopSocket()
+        this.instance.qrRetry = 0
         if (sts === '') {
             await this.getBlackList()
             this.lsXmsg = []
@@ -540,6 +541,11 @@ class WhatsAppInstance {
             } else if (connection === 'close') {
                 this.instance.online = false
                 this.con00 = 0
+                this.clearQrState()
+                this.instance.lastError =
+                    lastDisconnect?.error?.output?.payload?.message ||
+                    lastDisconnect?.error?.error ||
+                    'connection closed'
                 if (this.suppressReconnect) {
                     logger.info('connection.close diabaikan (reset pairing)')
                     return
@@ -613,6 +619,15 @@ class WhatsAppInstance {
                 } else {
                     logger.info('STATE: Connection loggedOut')
                     logger.info(lastDisconnect?.error?.output)
+                    // Sesi pairing gagal total (server menolak koneksi).
+                    // Keluar dari pairingMode supaya UI menampilkan error
+                    // dan tombol "Mulai Pairing" bisa dicoba lagi, bukan
+                    // spinner "Menunggu scan QR" selamanya di socket mati.
+                    if (this.pairingMode) {
+                        this.pairingMode = false
+                        this.instance.pairingError =
+                            'WhatsApp menolak koneksi pairing (401). Pastikan tidak ada instance lain yang memakai akun ini, lalu coba lagi.'
+                    }
                     await this.SendWebhook(
                         `Wa81.LoggedOut ${JSON.stringify(
                             lastDisconnect?.error?.output?.payload
@@ -745,7 +760,11 @@ class WhatsAppInstance {
                     this.xConnState = false
                     this.instance.qr = url
                     this.instance.lastQrAt = Date.now()
-                    this.instance.qrRetry++
+                    // NOTE: qrRetry sudah dinaikkan sekali di blok simpan QR
+                    // (atas). Dulu dinaikkan dua kali di sini sehingga batas
+                    // maxRetryQr cepat tercapai dan socket ditutup sebelum QR
+                    // sempat discan.
+                    if (this.pairingMode) this.instance.qrRetry = 0
                     // Hitung mundur 60 detik sampai QR digantikan yang baru.
                     let countdown = 60
                     this.instance.timercountdown = countdown
