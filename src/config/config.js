@@ -55,6 +55,10 @@ const MARK_MESSAGES_READ = !!(
     process.env.MARK_MESSAGES_READ && process.env.MARK_MESSAGES_READ === 'true'
 )
 
+// AMQP / RabbitMQ (opsional). Kosongkan untuk menonaktifkan queue.
+const AMQP_URL = process.env.AMQP_URL || ''
+const AMQP_QUEUE_WA = process.env.AMQP_QUEUE_WA || 'wa_adm.notif'
+
 module.exports = {
     port: PORT,
     token: TOKEN,
@@ -88,5 +92,9 @@ module.exports = {
     webhookBase64: WEBHOOK_BASE64,
     protectRoutes: PROTECT_ROUTES,
     markMessagesRead: MARK_MESSAGES_READ,
-    webhookAllowedEvents: WEBHOOK_ALLOWED_EVENTS
+    webhookAllowedEvents: WEBHOOK_ALLOWED_EVENTS,
+    amqp: {
+        url: AMQP_URL,
+        queueWa: AMQP_QUEUE_WA,
+    },
 }

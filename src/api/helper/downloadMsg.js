@@ -1,5 +1,5 @@
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys')
-
+const logger = require('pino')()
 
 module.exports = async function downloadMessage(msg, msgType, rBuff = 0) {
     let buffer = Buffer.from([])
@@ -9,11 +9,9 @@ module.exports = async function downloadMessage(msg, msgType, rBuff = 0) {
             buffer = Buffer.concat([buffer, chunk])
         }
     } catch (e) {
-        logger.error(e)
-        return console.log('error downloading file-message')
+        logger.error({ err: e?.message || e, msgType }, 'error downloading file-message')
+        return null
     }
-    if (rBuff)
-        return buffer
-    else
-        return buffer.toString('base64')
+    if (rBuff) return buffer
+    return buffer.toString('base64')
 }

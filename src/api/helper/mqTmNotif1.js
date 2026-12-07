@@ -1,5 +1,7 @@
 const amqp = require('amqplib/callback_api');
-const url_t2 = 'amqp://simrs:rmq187@192.168.201.19:5672'
+const config = require('../../config/config')
+
+const url_t2 = config.amqp?.url || ''
 const Q_TMWAGW = 'tmgw.notif'
 
 let lsSimrsGroup = ['.']
@@ -11,17 +13,17 @@ module.exports = async function tm_notif1(msg, phn, img = '') {
         console.log(`lshappybday :: ${lshappybday}`)
         return
     }
+    if (!url_t2) return false
     amqp.connect(url_t2, (connError, connection) => {
         if (connError) {
-            console.log(`RMQ connection (1) error:: ${connError} !!`)
-            // throw connError;
+            console.log(`RMQ connection (1) error:: ${connError?.message || connError} !!`)
             return false;
         }
 
         connection.createChannel((channelError, channel) => {
             if (channelError) {
                 console.log(`RMQ channel error ${Q_TMWAGW} !!`)
-                // throw channelError;
+                try { connection.close() } catch {}
                 return false;
             }
 
@@ -46,8 +48,7 @@ module.exports = async function tm_notif1(msg, phn, img = '') {
 
             console.log(`${new Date().toLocaleString()} end-of-mQueue___________________________________________\n`)
             setTimeout(function () {
-                connection.close()
-                return
+                try { connection.close() } catch {}
             }, 255);
         })
     })

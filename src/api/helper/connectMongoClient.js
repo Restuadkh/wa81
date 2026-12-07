@@ -2,10 +2,8 @@ const { MongoClient } = require('mongodb')
 const logger = require('pino')()
 
 module.exports = async function connectToCluster(uri) {
-    let mongoClient
-
     try {
-        mongoClient = new MongoClient(uri, {
+        const mongoClient = new MongoClient(uri, {
             useNewUrlParser: true,
             useUnifiedTopology: true,
         })
@@ -14,7 +12,9 @@ module.exports = async function connectToCluster(uri) {
         logger.info('STATE: Successfully connected to MongoDB')
         return mongoClient
     } catch (error) {
-        logger.error('STATE: Connection to MongoDB failed!', error)
-        process.exit()
+        logger.error({ err: error?.message || error }, 'STATE: Connection to MongoDB failed')
+        // Jangan process.exit(); biarkan caller memutuskan (server tetap hidup
+        // walau Mongo tidak tersedia, agar pairing/auth tetap bisa dipakai).
+        return null
     }
 }

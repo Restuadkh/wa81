@@ -352,8 +352,15 @@ class WhatsAppInstance {
             this.prevMsgTd = []
             this.pInfoLate1 = []
         }
-        this.collection = mongoClient.db('wa81-a').collection(this.key)
-        const { version, isLatest } = await fetchLatestBaileysVersion()
+        const mc = global.mongoClient
+        this.collection = mc ? mc.db('wa81-a').collection(this.key) : null
+        let version
+        let isLatest
+        try {
+            ;({ version, isLatest } = await fetchLatestBaileysVersion())
+        } catch (e) {
+            logger.warn({ err: e?.message || e }, 'fetchLatestBaileysVersion failed, will resolve via resolveVersion()')
+        }
         // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
         const { state, saveCreds } = await useMultiFileAuthState(
             this.authDir()
@@ -498,7 +505,7 @@ class WhatsAppInstance {
                 return
             }
             if (connection !== 'close') {
-                if (connection === 'undefined' && this.instance.online == true)
+                if (connection === undefined && this.instance.online === true)
                     await this.SendWebhook(
                         `Wa81.sts online: ${this.instance.online}`,
                         { tm: cTimeStamp(), sn: new Date().getTime() },
@@ -612,9 +619,15 @@ class WhatsAppInstance {
                             this.key
                         )
                     await sleep(this.cntWait)
-                    if (this.cnt01 % 33 === 0) process.exit(-1)
+                    if (this.cnt01 % 33 === 0) {
+                        logger.warn('reconnect counter kelipatan 33; lanjut reconnect (process.exit dinonaktifkan)')
+                    }
                     setTimeout(async () => {
-                        await this.init('restart')
+                        try {
+                            await this.init('restart')
+                        } catch (err) {
+                            logger.error({ err: err?.message || err }, 'restart init failed')
+                        }
                     }, 1_234)
                 } else {
                     logger.info('STATE: Connection loggedOut')
@@ -655,12 +668,17 @@ class WhatsAppInstance {
                     //     rmk: mx,
                     // })
                     await sleep(5_555)
-                    await this.collection.drop().then((r) => {
-                        logger.info('STATE: Droped collection')
-                        logger.info(
-                            'STATE: Connection status is Droped loggedOut'
-                        )
-                    })
+                    try {
+                        if (this.collection && typeof this.collection.drop === 'function') {
+                            await this.collection.drop()
+                            logger.info('STATE: Droped collection')
+                            logger.info('STATE: Connection status is Droped loggedOut')
+                        } else {
+                            logger.info('STATE: skip collection.drop (no mongo collection)')
+                        }
+                    } catch (e) {
+                        logger.warn({ err: e?.message || e }, 'STATE: collection.drop failed (ignored)')
+                    }
                     // process.exit(-1)
                 }
             } else if (connection === 'open') {
@@ -691,7 +709,7 @@ class WhatsAppInstance {
                         console.log(`await __NoteGet(${this.key}) ::`, d)
                         if (d.xConnState === false)
                             this.xConnState = d.xConnState
-                        if (d.info2group) this.info2group
+                        if (d.info2group) this.info2group = d.info2group
                     }
                 } catch (err) {
                     console.log(`\n\n::::ERROR test01`, err)
@@ -706,17 +724,12 @@ class WhatsAppInstance {
                         info2group: this.info2group,
                         xConnState: this.xConnState,
                     })
-                    console.log('🟢WA-Pendaftaran is Online')
-                    await amQsend('🟢WA-Pendaftaran is now Online', 'group')
-                    await this.SendWebhook(
-                        `Wa81.attempt to restart...`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-                    this.instance.sock.ws.close() // close WebSocket connection
-                    this.instance.sock.ev.removeAllListeners() // remove all events
-                    await sleep(1_234)
-                    process.exit(1)
+                    console.log('??WA-Pendaftaran is Online')
+                    try {
+                        await amQsend('??WA-Pendaftaran is now Online', 'group')
+                    } catch (e) {
+                        logger.warn({ err: e?.message || e }, 'amQsend open notify failed')
+                    }
                 }
                 this.instance.online = true
                 this.con00 = 0
@@ -812,17 +825,17 @@ class WhatsAppInstance {
             // console.log('Pesan Baru : ', JSON.stringify(m))
 
             if (m.type === 'prepend') {
-                console.log(`DEBUG prepend:: ${m}`)
+                // console.log(`DEBUG prepend:: ${m}`)
                 this.instance.messages.unshift(...m.messages)
             }
             if (m.type !== 'notify' && m.type !== 'append') {
-                console.log('DEBUG skip', m.type, JSON.stringify(m), '\n')
+                // console.log('DEBUG skip', m.type, JSON.stringify(m), '\n')
                 return
             }
 
             this.instance.messages.unshift(...m.messages)
             const rSn = new Date().getTime()
-            m.messages.map(async (msg) => {
+            for (const msg of m.messages) {
                 let clientId = msg.key.remoteJid
                 if (msg.key.remoteJid.includes('s.whatsapp.net'))
                     clientId = msg.key.remoteJid
@@ -985,17 +998,17 @@ class WhatsAppInstance {
                 )
                 console.log('Number : ', clientId)
                 console.log('Message : ', mx)
-                console.log('qm : ', qm)
-                console.log('xErr1 : ', xErr1)
-                console.log('webhookData : ', webhookData)
-                console.log('data : ', JSON.stringify(msg))
-                console.log(new Date())
+                // console.log('qm : ', qm)
+                // console.log('xErr1 : ', xErr1)
+                // console.log('webhookData : ', webhookData)
+                // console.log('data : ', JSON.stringify(msg))
+                console.log("Time : ",new Date())
 
                 webhookData['sn'] = rSn
                 if (mx > '')
                     mx = mx.replace(/^(\s|#|\u00A0)+|(\s|#|\u00A0)+$/g, '') // trim the text message
                 await this.m81Response(clientId, mx, qm, xErr1, webhookData)
-            })
+            }
         })
 
         sock?.ev.on('messages.delete', async (xx) => {
@@ -1040,7 +1053,7 @@ class WhatsAppInstance {
             let nC = 0,
                 nw = 0,
                 tm = cTimeStamp()
-            changedChat.map(async (chat) => {
+            for (const chat of changedChat) {
                 let id = chat.id
 
                 let text = ''
@@ -1060,19 +1073,23 @@ class WhatsAppInstance {
                 }
                 if (id === this.ID_rsdPS || id === 'status@broadcast') return
 
-                console.log(
-                    '============================= chats.update ==================================='
-                )
-                console.log('ID/Number :', id)
-                console.log('Message   :', text)
-                console.log('Data      :', JSON.stringify(chat, null, 2))
-                console.log(new Date())
+                // console.log(
+                //     '============================= chats.update ==================================='
+                // )
+                // console.log('ID/Number :', id)
+                // console.log('Message   :', text)
+                // console.log('Data      :', JSON.stringify(chat, null, 2))
+                // console.log(new Date())
 
                 const index = this.instance.chats.findIndex(
                     (pc) => pc.id === id
                 )
-                const PrevChat = this.instance.chats[index]
-                this.instance.chats[index] = { ...PrevChat, ...chat } /// wadah untuk chat yang belum dibaca Pasient/Client
+                if (index === -1) {
+                    this.instance.chats.push({ id, ...chat })
+                } else {
+                    const PrevChat = this.instance.chats[index]
+                    this.instance.chats[index] = { ...PrevChat, ...chat } /// wadah untuk chat yang belum dibaca Pasient/Client
+                }
                 try {
                     if (chat.unreadCount > 0) {
                         if (
@@ -1121,7 +1138,7 @@ class WhatsAppInstance {
                     console.log(`\n\n::::ERROR chats.update ${tm}`, e)
                     await amQsend(`⚠️Wa81 ERR chats.update ${e}\n${tm}`)
                 }
-            })
+            }
 
             if (nC > 0) {
                 nw = this.lsUnreadChats.length
@@ -1433,7 +1450,7 @@ class WhatsAppInstance {
                 rs = { res: `*Till restart mute:\n${ct}.` }
                 await this.setBruteClient(ct, 0)
             } else if (cmd[6] === '^') {
-                let x = await sock.updateBlockStatus(ct, 'unblock') // Unblock user
+                let x = await this.instance.sock?.updateBlockStatus(ct, 'unblock') // Unblock user
                 rs = { res: `*UnBlockStatus: ${x}\n${ct}.` }
                 await this.setBruteClient(ct, 0)
             } else if (cmd[6] === '!') {
@@ -1453,7 +1470,7 @@ class WhatsAppInstance {
                 await this.getBlackList()
                 this.lsXmsg = this.lsXmsg.filter((x) => x.n < 0)
             }
-        } else if (cmd === '/good') {
+        } else if (cmd.startsWith('/good')) {
             const phn = cmd.substring(5).replace(/\D/g, '')
             rs = { res: `*Adding GoodClient:\n${phn}.` }
             await this.setTheGoodclient(phn)
@@ -1461,13 +1478,8 @@ class WhatsAppInstance {
             const ct = new Date().toISOString()
             rs = { res: `${cmd} ${ct}` }
         } else if (cmd === '/svc.rst') {
-            rs = { res: '⚠️Wa81 RESTARTING SEVICE' }
-            console.log(
-                `\n${new Date().toLocaleString()} RESTARTING SEVICE_____________________________________________\n`
-            )
-            setTimeout(async () => {
-                process.exit(1)
-            }, 888)
+            rs = { res: 'Wa81 RESTART diminta (dinonaktifkan demi stabilitas). Gunakan PM2 untuk restart.' }
+            logger.warn('command /svc.rst diminta; process.exit dinonaktifkan')
         } else if (cmd.startsWith('/WaSvc')) {
             this.lsXmsg = this.lsXmsg.filter((x) => x.n < -9)
             rs = { res: "🤲Insya'Allah berkah\nQ&A Cache Cleared" }
@@ -1882,7 +1894,7 @@ class WhatsAppInstance {
                             if (xs.startsWith('🙈\nhttps://health.kompas')) {
                                 await this.setBruteClient(clientId, 0)
                                 console.log('--> go Blocking <---', clientId)
-                                let x = await sock.updateBlockStatus(
+                                let x = await this.instance.sock?.updateBlockStatus(
                                     clientId,
                                     'block'
                                 ) // Block user
@@ -1939,7 +1951,7 @@ class WhatsAppInstance {
                             await this.setBruteClient(clientId, 0)
                             rs = { res: '' }
                             console.log('--> Go Blocking <---', clientId)
-                            let x = await sock.updateBlockStatus(
+                            let x = await this.instance.sock?.updateBlockStatus(
                                 clientId,
                                 'block'
                             ) // Block user
@@ -3762,10 +3774,10 @@ class WhatsAppInstance {
         try {
             console.log('updtTheGoodclients::', typeof ls, ls)
             let r = ''
-            ls.forEach(async (p) => {
+            for (const p of ls) {
                 await this.setTheGoodclient(p)
                 r += `\n${p}`
-            })
+            }
             setTimeout(async () => {
                 await amQsend(`⚡️✅Wa81.updtTheGoodclients::${r}`)
             }, 321)

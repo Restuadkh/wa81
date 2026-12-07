@@ -6,9 +6,24 @@ const path = require('path')
 const config = require('../../config/config')
 const { Session } = require('../class/session')
 
+function isSafeKey(key) {
+    return typeof key === 'string' && key.length > 0 && /^[A-Za-z0-9._-]+$/.test(key)
+}
+
+function resolveSessionDir(key) {
+    const inst = global.WhatsAppInstances?.[key]
+    if (inst && typeof inst.authDir === 'function') return inst.authDir()
+    // Default konsisten dengan instance.authDir() kandidat [0]
+    const base = config.sessionDir
+        ? path.resolve(config.sessionDir)
+        : path.join(process.cwd(), 'session')
+    return path.join(base, key)
+}
+
 // Helper untuk hapus folder session secara rekursif
 async function removeSessionFolder(key) {
-    const sessionDir = path.resolve('../session', key)
+    if (!isSafeKey(key)) return false
+    const sessionDir = resolveSessionDir(key)
     try {
         await fsp.rm(sessionDir, { recursive: true, force: true })
         return true
@@ -136,33 +151,48 @@ exports.restore = async (req, res, next) => {
 }
 
 exports.logout = async (req, res) => {
+    const key = req.query.key
+    if (!isSafeKey(key)) {
+        return res.status(400).json({ error: true, message: 'invalid key' })
+    }
     let errormsg
+    const instance = WhatsAppInstances[key]
     try {
-        await WhatsAppInstances[req.query.key].instance?.sock?.logout()
+        if (!instance) {
+            return res.status(404).json({ error: true, message: 'instance not found' })
+        }
+        if (typeof instance.clearQrState === 'function') instance.clearQrState()
+        instance.suppressReconnect = true
+        if (typeof instance.detachSocket === 'function') instance.detachSocket()
+        await instance.instance?.sock?.logout()
+        await instance.stopSocket?.()
     } catch (error) {
-        errormsg = error
+        errormsg = error?.message || String(error)
     }
     return res.json({
-        error: false,
-        message: 'logout successfull',
+        error: !!errormsg,
+        message: errormsg ? 'logout failed' : 'logout successfull',
         errormsg: errormsg ? errormsg : null,
     })
 }
 
-// Hapus AUTH dari disk + hapus dari memori
-exports.deleteAuth = async (req, res) => {
-    const key = req.query.key
+async function doDeleteAuth(key) {
+    if (!isSafeKey(key)) {
+        return { ok: false, message: 'invalid key', authRemoved: false }
+    }
     let authDeleted = false
-    
+    const inst = WhatsAppInstances[key]
     // 1. Logout jika masih connected
     try {
-        if (WhatsAppInstances[key]?.instance?.sock) {
-            await WhatsAppInstances[key].instance.sock.logout('Cleaning stale session')
-            // Tunggu sebentar biar socket cleanly close
-            await new Promise(r => setTimeout(r, 1000))
+        if (inst?.instance?.sock) {
+            if (typeof inst.clearQrState === 'function') inst.clearQrState()
+            inst.suppressReconnect = true
+            await inst.instance.sock.logout('Cleaning stale session').catch(() => {})
+            await new Promise((r) => setTimeout(r, 1000))
+            await inst.stopSocket?.()
         }
     } catch (e) {
-        console.log('Logout warning:', e.message)
+        console.log('Logout warning:', e?.message || e)
     }
 
     // 2. Hapus folder session dari disk
@@ -171,34 +201,49 @@ exports.deleteAuth = async (req, res) => {
     // 3. Hapus dari global memory
     delete WhatsAppInstances[key]
 
-    return res.json({
-        error: false,
-        message: authDeleted 
-            ? 'Auth deleted successfully + session folder removed' 
+    return {
+        ok: true,
+        message: authDeleted
+            ? 'Auth deleted successfully + session folder removed'
             : 'Instance removed from memory (session folder not found)',
         key: key,
-        authRemoved: authDeleted
+        authRemoved: authDeleted,
+    }
+}
+
+// Hapus AUTH dari disk + hapus dari memori
+exports.deleteAuth = async (req, res) => {
+    const result = await doDeleteAuth(req.query.key)
+    const status = result.ok ? 200 : 400
+    return res.status(status).json({
+        error: !result.ok,
+        message: result.message,
+        key: result.key || req.query.key,
+        authRemoved: !!result.authRemoved,
     })
 }
 
 // Force reconnect: delete auth -> auto re-init
 exports.reconnect = async (req, res) => {
     const key = req.query.key
+    if (!isSafeKey(key)) {
+        return res.status(400).json({ error: true, message: 'invalid key' })
+    }
     const appUrl = config.appUrl || req.protocol + '://' + req.headers.host
-    
+
+    // Simpan config webhook sebelum delete (deleteAuth menghapus entry memori)
+    const prev = WhatsAppInstances[key]
+    const webhook = prev ? prev.allowWebhook : !!config.webhookEnabled
+    const webhookUrl = prev ? (prev.webhook || prev.instance?.webhookUrl || config.webhookUrl || null) : (config.webhookUrl || null)
+
     // Hapus auth dulu
-    const deleteRes = await exports.deleteAuth(req, {
-        json: () => {}
-    })
-    
+    const deleteRes = await doDeleteAuth(key)
+
     // Wait a moment
-    await new Promise(r => setTimeout(r, 500))
+    await new Promise((r) => setTimeout(r, 500))
 
     // Init ulang
     try {
-        const webhook = WhatsAppInstances[key] ? WhatsAppInstances[key].allowWebhook : false
-        const webhookUrl = WhatsAppInstances[key] ? WhatsAppInstances[key].webhook : null
-        
         const instance = new WhatsAppInstance(key, webhook, webhookUrl)
         const data = await instance.init()
         WhatsAppInstances[data.key] = instance
@@ -209,29 +254,35 @@ exports.reconnect = async (req, res) => {
             key: data.key,
             qrcode: {
                 url: appUrl + '/instance/qr?key=' + data.key,
-                base64Url: appUrl + '/instance/qrbase64?key=' + data.key
+                base64Url: appUrl + '/instance/qrbase64?key=' + data.key,
             },
-            authWasDeleted: deleteRes.error === false // simplified check
+            authWasDeleted: !!deleteRes.authRemoved,
         })
     } catch (err) {
         return res.status(500).json({
             error: true,
-            message: 'Failed to reconnect: ' + err.message
+            message: 'Failed to reconnect: ' + err.message,
         })
     }
 }
 
 exports.delete = async (req, res) => {
+    const key = req.query.key
+    if (!isSafeKey(key)) {
+        return res.status(400).json({ error: true, message: 'invalid key' })
+    }
     let errormsg
     try {
-        await WhatsAppInstances[req.query.key].deleteInstance(req.query.key)
-        delete WhatsAppInstances[req.query.key]
+        const inst = WhatsAppInstances[key]
+        if (inst?.deleteInstance) await inst.deleteInstance(key)
+        else if (inst?.stopSocket) await inst.stopSocket()
+        delete WhatsAppInstances[key]
     } catch (error) {
-        errormsg = error
+        errormsg = error?.message || String(error)
     }
     return res.json({
-        error: false,
-        message: 'Instance deleted successfully',
+        error: !!errormsg,
+        message: errormsg ? 'Instance delete failed' : 'Instance deleted successfully',
         data: errormsg ? errormsg : null,
     })
 }
@@ -239,7 +290,11 @@ exports.delete = async (req, res) => {
 exports.list = async (req, res) => {
     if (req.query.active) {
         let instance = []
-        const db = mongoClient.db('whatsapp-api_')
+        const mc = global.mongoClient
+        if (!mc) {
+            return res.status(503).json({ error: true, message: 'MongoDB not connected' })
+        }
+        const db = mc.db('wa_81a_')
         const result = await db.listCollections().toArray()
         result.forEach((collection) => {
             instance.push(collection.name)
