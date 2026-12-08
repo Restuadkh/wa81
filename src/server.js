@@ -24,7 +24,12 @@ server = app.listen(config.port, async () => {
     console.log('\n\n»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»»')
     console.log(new Date().toLocaleString())
     logger.info(`Listening on port ${config.port}`)
-    global.mongoClient = await connectToCluster(config.mongoose.url)
+    if (config.mongoose.enabled) {
+        global.mongoClient = await connectToCluster(config.mongoose.url)
+    } else {
+        global.mongoClient = null
+    }
+    // global.mongoClient = await connectToCluster(config.mongoose.url)
     if (config.restoreSessionsOnStartup) {
         logger.info(`Restoring Sessions...`)
         const session = new Session()

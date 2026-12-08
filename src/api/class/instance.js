@@ -95,6 +95,9 @@ class WhatsAppInstance {
     socketConfig = {
         defaultQueryTimeoutMs: undefined,
         printQRInTerminal: false,
+        connectTimeoutMs: 60_000,     // handshake lebih longgar (default 20s)
+        keepAliveIntervalMs: 20_000,  // ping lebih sering agar NAT/idle tidak memutus
+        syncFullHistory: false,       // jangan tarik riwayat penuh (beban koneksi)
         logger: pino({
             level: config.log.level,
         }),
@@ -113,6 +116,8 @@ class WhatsAppInstance {
     con00 = 0
     cnt01 = 0
     cntWait = 3_333
+    reconnecting = false
+    maxReconnectDelay = 300_000
     info2group = 0
     nBEerror = 0
     ID_rsdPS = '6281904000707@s.whatsapp.net'
@@ -354,13 +359,6 @@ class WhatsAppInstance {
         }
         const mc = global.mongoClient
         this.collection = mc ? mc.db('wa81-a').collection(this.key) : null
-        let version
-        let isLatest
-        try {
-            ;({ version, isLatest } = await fetchLatestBaileysVersion())
-        } catch (e) {
-            logger.warn({ err: e?.message || e }, 'fetchLatestBaileysVersion failed, will resolve via resolveVersion()')
-        }
         // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
         const { state, saveCreds } = await useMultiFileAuthState(
             this.authDir()
@@ -369,7 +367,7 @@ class WhatsAppInstance {
         this.authState = { state: state, saveCreds: saveCreds }
         this.socketConfig.auth = this.authState.state
         this.socketConfig.browser = Object.values(config.browser)
-        
+
         try {
             this.socketConfig.version = await resolveVersion()
         } catch (err) {
@@ -379,7 +377,7 @@ class WhatsAppInstance {
         await amQsend(
             `Wa81 init ...${sts}\ndf:${this.diskSts}\n${this.stsIniT}`
         )
-        
+
         await this.SendWebhook(
             `Wa81 ${sts} ${this.appState}\ndf: ${this.diskSts}`,
             { tm: cTimeStamp(), sn: new Date().getTime() },
@@ -409,7 +407,7 @@ class WhatsAppInstance {
         ls.map(async (d) => {
             await this.axiosInstance
                 .post('', { type: d[0], body: d[1], instanceKey: d[2] })
-                .catch(() => {})
+                .catch(() => { })
         })
     }
 
@@ -493,8 +491,7 @@ class WhatsAppInstance {
                         this.key
                     )
                     await amQsend(
-                        `⚡️⚠️Wa81.connecting... #${
-                            this.con00
+                        `⚡️⚠️Wa81.connecting... #${this.con00
                         }\n${JSON.stringify(
                             lastDisconnect?.error?.output?.payload
                         )}`
@@ -557,6 +554,10 @@ class WhatsAppInstance {
                     logger.info('connection.close diabaikan (reset pairing)')
                     return
                 }
+                if (this.reconnecting) {
+                    logger.info('reconnect sudah berjalan, skip')
+                    return
+                }
                 await this.SendWebhook(
                     `Wa81.close.${lastDisconnect?.error?.output?.statusCode}`,
                     { connection: connection },
@@ -567,7 +568,9 @@ class WhatsAppInstance {
                     lastDisconnect?.error?.output?.statusCode !==
                     DisconnectReason.loggedOut
                 ) {
-                    this.cnt01++
+                    this.reconnecting = false
+                    this.cnt01 = 0
+                    // this.cnt01++
                     console.log(
                         lastDisconnect?.error?.output?.payload,
                         `#${this.cnt01}\n`
@@ -588,47 +591,69 @@ class WhatsAppInstance {
                     await this.__NoteSet(this.key, { conn_close: mx })
                     await amQsend(mx)
 
-                    if (/Method Not Allowed/is.test(mx)) {
-                        mx = mx.replace('WA81.', 'Wa-Pendaftaran ')
-                        await amQsend('😱' + mx)
-                        if (this.cnt01 === 1) this.cnt01++
-                        this.cntWait += 900_000
-                    }
-                    if (this.cnt01 === 2) {
-                        await amQsend(mx, 'group')
-                        this.info2group++
-                        await this.__NoteSet(this.key, {
-                            conn_close: cTimeStamp(),
-                            i_group: 1,
-                            info2group: this.info2group,
-                        })
-                    }
 
-                    this.cntWait += 19_000
-                    if (/408/is.test(mx) || /428/is.test(mx)) {
-                        if (this.cntWait < 900_000) this.cntWait = 3_777
-                    } else if (/restart required/is.test(mx)) {
-                        if (this.cntWait < 900_000) this.cntWait = 1_111
-                        this.cnt01 = 0
+                    // hitung delay: exponential backoff + jitter, di-cap
+                    const attempt = Math.min(this.cnt01, 8)
+                    let delay = Math.min(this.maxReconnectDelay, 2000 * (2 ** attempt))
+                    // untuk error timeout/stream yang sering sembuh cepat, jangan terlalu lama
+                    if (/408|428|restart required|Stream Errored/i.test(mx)) {
+                        delay = Math.min(delay, 15_000)
                     }
+                    delay = delay + Math.floor(Math.random() * 2000) // jitter
+                    this.cntWait = delay
 
-                    if (this.cnt01 % 33 === 0)
-                        await this.SendWebhook(
-                            `Wa81.attempt to reset...`,
-                            { tm: cTimeStamp(), sn: new Date().getTime() },
-                            this.key
-                        )
-                    await sleep(this.cntWait)
-                    if (this.cnt01 % 33 === 0) {
-                        logger.warn('reconnect counter kelipatan 33; lanjut reconnect (process.exit dinonaktifkan)')
+                    await sleep(delay)
+                    // (hapus/biarkan log attempt; JANGAN process.exit)
+                    this.reconnecting = true
+                    try {
+                        await this.init('restart')
+                    } catch (err) {
+                        logger.error({ err: err?.message || err }, 'restart init failed')
+                    } finally {
+                        this.reconnecting = false
                     }
-                    setTimeout(async () => {
-                        try {
-                            await this.init('restart')
-                        } catch (err) {
-                            logger.error({ err: err?.message || err }, 'restart init failed')
-                        }
-                    }, 1_234)
+                    // if (/Method Not Allowed/is.test(mx)) {
+                    //     mx = mx.replace('WA81.', 'Wa-Pendaftaran ')
+                    //     await amQsend('😱' + mx)
+                    //     if (this.cnt01 === 1) this.cnt01++
+                    //     this.cntWait += 900_000
+                    // }
+
+                    // if (this.cnt01 === 2) {
+                    //     await amQsend(mx, 'group')
+                    //     this.info2group++
+                    //     await this.__NoteSet(this.key, {
+                    //         conn_close: cTimeStamp(),
+                    //         i_group: 1,
+                    //         info2group: this.info2group,
+                    //     })
+                    // }
+
+                    // this.cntWait += 19_000
+                    // if (/408/is.test(mx) || /428/is.test(mx)) {
+                    //     if (this.cntWait < 900_000) this.cntWait = 3_777
+                    // } else if (/restart required/is.test(mx)) {
+                    //     if (this.cntWait < 900_000) this.cntWait = 1_111
+                    //     this.cnt01 = 0
+                    // }
+
+                    // if (this.cnt01 % 33 === 0)
+                    //     await this.SendWebhook(
+                    //         `Wa81.attempt to reset...`,
+                    //         { tm: cTimeStamp(), sn: new Date().getTime() },
+                    //         this.key
+                    //     )
+                    // await sleep(this.cntWait)
+                    // if (this.cnt01 % 33 === 0) {
+                    //     logger.warn('reconnect counter kelipatan 33; lanjut reconnect (process.exit dinonaktifkan)')
+                    // }
+                    // setTimeout(async () => {
+                    //     try {
+                    //         await this.init('restart')
+                    //     } catch (err) {
+                    //         logger.error({ err: err?.message || err }, 'restart init failed')
+                    //     }
+                    // }, 1_234)
                 } else {
                     logger.info('STATE: Connection loggedOut')
                     logger.info(lastDisconnect?.error?.output)
@@ -734,7 +759,8 @@ class WhatsAppInstance {
                 this.instance.online = true
                 this.con00 = 0
                 this.cnt01 = 0
-                this.cntWait = 0
+                this.cntWait = 0                
+                this.reconnecting = false
                 console.log('                      ▲WA-81 connection Up')
                 // if (['all', 'connection', 'connection.update', 'connection:open',].some((e) => config.webhookAllowedEvents.includes(e)))
                 await this.SendWebhook(
@@ -1002,7 +1028,7 @@ class WhatsAppInstance {
                 // console.log('xErr1 : ', xErr1)
                 // console.log('webhookData : ', webhookData)
                 // console.log('data : ', JSON.stringify(msg))
-                console.log("Time : ",new Date())
+                console.log("Time : ", new Date())
 
                 webhookData['sn'] = rSn
                 if (mx > '')
@@ -2253,8 +2279,7 @@ class WhatsAppInstance {
                                         e7
                                     )
                                     await amQsend(
-                                        `⚠️Wa81 ERR.1245 sendMessage::${e7}\n${rtkn}\n${
-                                            rs.res
+                                        `⚠️Wa81 ERR.1245 sendMessage::${e7}\n${rtkn}\n${rs.res
                                         }\n▲ //wa.me/${clientId.replace(
                                             /\D/g,
                                             ''
@@ -2999,8 +3024,7 @@ class WhatsAppInstance {
             if (cl !== this.lastUrC) {
                 this.lastUrC = cl
                 await amQsend(
-                    `⚡️Wa81 unreadC #${
-                        this.lsUnreadChats.length
+                    `⚡️Wa81 unreadC #${this.lsUnreadChats.length
                     }\n//wa.me/${cl}\n${cTimeStamp()}`
                 )
             }
