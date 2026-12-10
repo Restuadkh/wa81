@@ -177,7 +177,7 @@ class WhatsAppInstance {
         setTimeout(async () => {
             await this.axiosInstance
                 .post('', { type, body, instanceKey: key })
-                .catch(() => {})
+                .catch(() => { })
         }, 88)
     }
 
@@ -213,8 +213,7 @@ class WhatsAppInstance {
             const { connection, lastDisconnect, qr } = update
 
             console.log(
-                `${new Date().toLocaleString()} connection state : ${connection} || xsts:${
-                    lastDisconnect?.error?.output
+                `${new Date().toLocaleString()} connection state : ${connection} || xsts:${lastDisconnect?.error?.output
                 }`
             )
             await this.SendWebhook(
@@ -222,11 +221,10 @@ class WhatsAppInstance {
                 {
                     messageType: `conn.status`,
                     message: {
-                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${
-                            this.cnt01
-                        }|| ${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
-                        )}`,
+                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${this.cnt01
+                            }|| ${JSON.stringify(
+                                lastDisconnect?.error?.output?.payload
+                            )}`,
                     },
                 },
                 this.key
@@ -258,11 +256,10 @@ class WhatsAppInstance {
                     if (this.reconnecting) return
                     this.reconnecting = true
                     this.cnt01++
-                    let mx = `⚡️⛑WaGw disconnected #${
-                        this.cnt01
-                    }\n${JSON.stringify(
-                        lastDisconnect?.error?.output?.payload
-                    )}`
+                    let mx = `⚡️⛑WaGw disconnected #${this.cnt01
+                        }\n${JSON.stringify(
+                            lastDisconnect?.error?.output?.payload
+                        )}`
                     await amQsend(mx)
                     if (this.cnt01 === 2) {
                         this.xConnState = false
@@ -474,6 +471,18 @@ class WhatsAppInstance {
             //     await this.pingWa81()
             // }
 
+            console.log(
+                '============================= Pesan Baru ==================================='
+            )
+            console.log('Number : ', clientId)
+            console.log('Message : ', mx)
+            // console.log('qm : ', qm)
+            // console.log('xErr1 : ', xErr1)
+            // console.log('webhookData : ', webhookData)
+            // console.log('data : ', JSON.stringify(msg))
+            console.log("Time : ", new Date())
+
+
             if (m.type === 'prepend')
                 this.instance.messages.unshift(...m.messages)
             if (m.type !== 'notify' && m.type !== 'append') {
@@ -624,7 +633,7 @@ class WhatsAppInstance {
                                         e2
                                     console.log(
                                         'Error conversation@editedMessage: ' +
-                                            err_e
+                                        err_e
                                     )
                                 }
                                 if (err_e > ' ')
@@ -738,9 +747,8 @@ class WhatsAppInstance {
                             )
                             let fnm = `-${new Date().getTime()}.x`
                             try {
-                                fnm = `${
-                                    msg.message.documentMessage.fileName ?? fnm
-                                }`.replace(/[\\/]/g, '_')
+                                fnm = `${msg.message.documentMessage.fileName ?? fnm
+                                    }`.replace(/[\\/]/g, '_')
                             } catch (e1) {
                                 console.log(
                                     'Error get fileName documentMessage: ' + e1
@@ -1253,8 +1261,7 @@ class WhatsAppInstance {
         if (Math.round(timeDiff / 60) > 7) {
             if (this.m81_cntr > 1) {
                 await amQsend(
-                    `WAGw get WA81 #${
-                        this.m81_cntr
+                    `WAGw get WA81 #${this.m81_cntr
                     } ${this.last_rsp.toLocaleString()}`
                 )
             }
