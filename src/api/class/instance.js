@@ -471,16 +471,6 @@ class WhatsAppInstance {
             //     await this.pingWa81()
             // }
 
-            console.log(
-                '============================= Pesan Baru ==================================='
-            )
-            console.log('Number : ', clientId)
-            console.log('Message : ', mx)
-            // console.log('qm : ', qm)
-            // console.log('xErr1 : ', xErr1)
-            // console.log('webhookData : ', webhookData)
-            // console.log('data : ', JSON.stringify(msg))
-            console.log("Time : ", new Date())
 
 
             if (m.type === 'prepend')
@@ -510,7 +500,8 @@ class WhatsAppInstance {
                     clientId = msg.key.participantAlt
 
                 // console.log('msg ::=> ', msg)
-                console.log('Number/clientId ::=> ', clientId)
+                // console.log('Number/clientId ::=> ', clientId)
+
                 if (
                     clientId === 'status@broadcast' ||
                     msg.key.fromMe ||
@@ -522,7 +513,6 @@ class WhatsAppInstance {
                         }, 0)
                     return
                 }
-
                 let messageType = Object.keys(msg.message)[0]
                 if (
                     [
@@ -779,6 +769,18 @@ class WhatsAppInstance {
                     mx += `\nError get ${messageType} !\n${er2}`
                     console.log(xErr2, mx)
                 }
+                
+
+                console.log(
+                    '============================= Pesan Baru ==================================='
+                )
+                console.log('Number : ', clientId)
+                console.log('Message : ', mx)
+                // console.log('qm : ', qm)
+                // console.log('xErr1 : ', xErr1)
+                // console.log('webhookData : ', webhookData)
+                // console.log('data : ', JSON.stringify(msg))
+                console.log("Time : ", new Date())
 
                 try {
                     if (
