@@ -1,18 +1,53 @@
 const { Worker } = require('worker_threads')
+const path = require('path')
+
 const QUEUE_TM = 'tm_queue'
 const Q_WA_GW = 'wa.notif'
+const WORKER_PATH = path.join(__dirname, 'workerMq.js')
 
+function sendToMq(ch, dt) {
+    return new Promise((resolve) => {
+        const worker = new Worker(WORKER_PATH, {
+            workerData: { ch, dt },
+        })
+        let settled = false
+        const done = (result) => {
+            if (settled) return
+            settled = true
+            if (!result?.ok) {
+                console.log(
+                    `Mq send skipped/failed :: ${
+                        result?.error || 'unknown error'
+                    }`
+                )
+            }
+            resolve(result)
+        }
+        worker.once('message', done)
+        worker.once('error', (error) => {
+            console.log(`Mq worker error :: ${error?.message || error}`)
+            done({ ok: false, error: error?.message || String(error) })
+        })
+        worker.once('exit', (code) => {
+            if (!settled) {
+                done({
+                    ok: code === 0,
+                    error: code === 0 ? '' : `worker exit code ${code}`,
+                })
+            }
+        })
+    })
+}
 
-async function amQsend(msg, tch='ch.187') {
+async function amQsend(msg, tch = 'ch.187') {
     setTimeout(async () => {
         try {
             const dt = {
                 to: tch,
                 msg: msg,
-                phn: ''
+                phn: '',
             }
-            const worker = new Worker('./src/api/helper/workerMq.js', { workerData: { ch: QUEUE_TM, dt: dt } })
-            worker.on("error", error => { console.log(`got error :: ${error}`) })
+            await sendToMq(QUEUE_TM, dt)
         } catch (e) {
             console.log('Error amQsend ::: ', e)
         }
@@ -22,13 +57,11 @@ async function amQsend(msg, tch='ch.187') {
 async function gw_notif2(msg) {
     try {
         const dt = {
-            'phn': '6281904000707@s.whatsapp.net',
-            'mx': msg,
-            'key': '#187'
-        };
-        const worker = new Worker('./src/api/helper/workerMq.js', { workerData: { ch: Q_WA_GW, dt: dt } })
-        worker.on("error", error => { console.log(`got error :: ${error}`) })
-        // worker.on("message", result => { console.log(`got result :: ${result}`) });
+            phn: '6281904000707@s.whatsapp.net',
+            mx: msg,
+            key: '#187',
+        }
+        await sendToMq(Q_WA_GW, dt)
     } catch (e) {
         console.log('Error gw_notif2 ::: ', e)
     }
