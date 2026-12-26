@@ -615,6 +615,384 @@ class WhatsAppInstance {
         }
     }
 
+    // ================= connection.update helpers =================
+    saveQrUpdate(qr, gen) {
+        this.instance.qrList = this.instance.qrList || []
+        this.instance.qrList.push(qr)
+        // Keep only last 3 QRs to prevent memory leak
+        if (this.instance.qrList.length > 3) {
+            this.instance.qrList.shift()
+        }
+        this.instance.qrRetry++
+        console.log(`QR #${this.instance.qrRetry} received (${qr.length} chars)`)
+        // Reset timeout tiap QR baru: pengguna masih memindai, jangan di-heal.
+        this.armConnectTimer(gen)
+    }
+
+    async handleConnecting(lastDisconnect) {
+        this.con00++
+        if (this.con00 % 2 === 1) {
+            this.prevMsgId = []
+            this.prevMsgTd = []
+            this.pInfoLate1 = []
+            await this.SendWebhook(
+                `Wa81.connecting... #${this.con00}\n${JSON.stringify(
+                    lastDisconnect?.error?.output?.payload
+                )}`,
+                { tm: cTimeStamp(), sn: new Date().getTime() },
+                this.key
+            )
+            await amQsend(
+                `⚡️⚠️Wa81.connecting... #${this.con00
+                }\n${JSON.stringify(
+                    lastDisconnect?.error?.output?.payload
+                )}`
+            )
+        }
+        if (this.con00 > 33) this.con00 = 0
+        await this.__NoteSet(this.key, { s_connecting: cTimeStamp() })
+        return
+    }
+
+    async handleConnectionWebhook(connection) {
+        if (connection !== 'close') {
+            if (connection === undefined && this.instance.online === true)
+                await this.SendWebhook(
+                    `Wa81.sts online: ${this.instance.online}`,
+                    { tm: cTimeStamp(), sn: new Date().getTime() },
+                    this.key
+                )
+            else if (
+                connection === 'open' &&
+                this.instance.online === false
+            )
+                await this.SendWebhook(
+                    `Wa81.conn.${connection}.................`,
+                    { tm: cTimeStamp(), sn: new Date().getTime() },
+                    this.key
+                )
+            else if (
+                connection !== undefined &&
+                this.instance.online !== undefined
+            )
+                await this.SendWebhook(
+                    `Wa81.conn.${connection}|${this.instance.online}`,
+                    { tm: cTimeStamp(), sn: new Date().getTime() },
+                    this.key
+                )
+        }
+    }
+
+    async handleUndefinedConnection(sock) {
+        if (this.instance.online) {
+            // Ping ke wa-gateway/hotline sim (ID_rsdGw) opsional.
+            if (config.gateway?.pingEnabled) {
+                try {
+                    await sock.sendMessage(this.ID_rsdGw, { text: '/dY""' })
+                } catch (e) {
+                    logger.warn(
+                        { err: e?.message || e },
+                        'ping ke ID_rsdGw gagal (diabaikan)'
+                    )
+                }
+            }
+            await amQsend('♻️WA-Pendaftaran is Online')
+        } else {
+            // await amQsend('⛑WA-Pendaftaran is Offline')
+            // await amQsend('⛑WA-Pendaftaran is Offline', 'group')
+            // this.info2group++
+            await this.__NoteSet(this.key, {
+                s_undefined: cTimeStamp(),
+                i_group: 1,
+                info2group: this.info2group,
+            })
+        }
+    }
+
+    async handleCloseConnection(connection, lastDisconnect) {
+        this.instance.online = false
+        this.con00 = 0
+        this.clearQrState()
+        const statusCode =
+            lastDisconnect?.error?.output?.statusCode
+        const payload = lastDisconnect?.error?.output?.payload
+        this.instance.lastError =
+            payload?.message ||
+            lastDisconnect?.error?.error ||
+            'connection closed'
+        if (this.suppressReconnect) {
+            logger.info('connection.close diabaikan (reset pairing)')
+            return false
+        }
+        if (this.healTimer) {
+            logger.info('auto-heal sudah dijadwalkan, skip close ganda')
+            return false
+        }
+        const isLoggedOut = statusCode === DisconnectReason.loggedOut
+        if (!isLoggedOut) {
+            const restartRequired =
+                statusCode === DisconnectReason.restartRequired
+            const reason =
+                payload?.message ||
+                lastDisconnect?.error?.message ||
+                `code=${statusCode ?? '-'}`
+            if (restartRequired) {
+                // restartRequired (515) bukan error: jangan backoff panjang.
+                this.healAttempts = Math.max(0, this.healAttempts - 1)
+            }
+            this.cnt01 = this.healAttempts
+            // Jadwalkan auto-heal paling awal; notifikasi jaringan tidak boleh menahan reconnect.
+            this.scheduleHeal(
+                `disconnect code=${statusCode ?? '-'}${
+                    restartRequired ? ' (restart required)' : ''
+                }: ${reason}`,
+                restartRequired
+            )
+        }
+        await this.SendWebhook(
+            `Wa81.close.${statusCode}`,
+            { connection: connection },
+            this.key
+        )
+        await this.__NoteSet(this.key, { s_close: cTimeStamp() })
+        if (!isLoggedOut) {
+            console.log(payload, `#${this.cnt01}\n`)
+            await this.SendWebhook(
+                `Wa81.disconnected #${this.cnt01} ${JSON.stringify(
+                    payload
+                )}`,
+                { tm: cTimeStamp(), sn: new Date().getTime() },
+                this.key
+            )
+            // {"statusCode":515,"error":"Unknown","message":"Stream Errored (restart required)"}
+            // {"statusCode":408,"error":"Request Time-out","message":"Connection was lost"}
+            // {"statusCode":428,"error":"Precondition Required","message":"Connection Terminated"}
+            let mx = `WA81.disconnected\n${JSON.stringify(payload)}`
+            await this.__NoteSet(this.key, { conn_close: mx })
+            await amQsend(mx)
+        } else {
+            logger.info('STATE: Connection loggedOut')
+            logger.info(lastDisconnect?.error?.output)
+            this.reconnecting = false
+            this.healAttempts = 0
+            // Hentikan socket + watcher dulu (hindari bentrok tulis file sesi).
+            try {
+                await this.stopSocket()
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'STATE: stopSocket saat loggedOut gagal (ignored)'
+                )
+            }
+            try {
+                const dir = this.authDir()
+                if (dir) {
+                    logger.info(`STATE: Remove session folder ${dir}`)
+                    await fsp.rm(dir, { recursive: true, force: true })
+                }
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'STATE: gagal hapus folder sesi loggedOut (ignored)'
+                )
+            }
+
+            // Sesi pairing gagal total (server menolak koneksi).
+            // Keluar dari pairingMode supaya UI menampilkan error
+            // dan tombol "Mulai Pairing" bisa dicoba lagi, bukan
+            // spinner "Menunggu scan QR" selamanya di socket mati.
+            if (this.pairingMode) {
+                this.pairingMode = false
+                this.instance.pairingError =
+                    'WhatsApp menolak koneksi pairing (401). Pastikan tidak ada instance lain yang memakai akun ini, lalu coba lagi.'
+            }
+            this.xConnState = false
+            let mx = `WA-Pendaftaran loggedOut\n${JSON.stringify(payload)}`
+            try {
+                await this.SendWebhook(
+                    `Wa81.LoggedOut ${JSON.stringify(payload)}`,
+                    { tm: cTimeStamp(), sn: new Date().getTime() },
+                    this.key
+                )
+                await amQsend(mx)
+                if (
+                    this.collection &&
+                    typeof this.collection.drop === 'function'
+                ) {
+                    await this.collection.drop()
+                    logger.info('STATE: Droped collection')
+                    logger.info(
+                        'STATE: Connection status is Droped loggedOut'
+                    )
+                } else {
+                    logger.info(
+                        'STATE: skip collection.drop (no mongo collection)'
+                    )
+                }
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'STATE: cleanup loggedOut gagal (ignored)'
+                )
+            }
+        }
+        return true
+    }
+
+    async handleOpenConnection(connection) {
+        if (config.mongoose.enabled) {
+            // let alreadyThere = await Chat.findOne({ key: this.key }).exec()
+            // if (!alreadyThere) {
+            //     const saveChat = new Chat({ key: this.key })
+            //     await saveChat.save()
+            // }
+            try {
+                const collection = await getCollection()
+                if (collection) {
+                    const alreadyThere = await collection.findOne({
+                        key: this.key,
+                    })
+                    if (!alreadyThere) {
+                        await collection.insertOne({
+                            key: this.key,
+                            chat: [],
+                        })
+                    }
+                }
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'MongoDB tidak tersedia, skip init chat'
+                )
+            }
+        }
+        await this.__NoteSet(this.key, { s_open: cTimeStamp() })
+
+        try {
+            const d = await this.__NoteGet(this.key)
+            if (d) {
+                console.log(`await __NoteGet(${this.key}) ::`, d)
+                if (d.xConnState === false)
+                    this.xConnState = d.xConnState
+                if (d.info2group) this.info2group = d.info2group
+            }
+        } catch (err) {
+            console.log(`\n\n::::ERROR test01`, err)
+            await amQsend(`⚠️Wa81 ERR test01 ${err}`)
+        }
+
+        if (!this.xConnState) {
+            this.xConnState = true
+            await this.__NoteSet(this.key, {
+                i_group: 0,
+                tm: cTimeStamp(),
+                info2group: this.info2group,
+                xConnState: this.xConnState,
+            })
+            console.log('??WA-Pendaftaran is Online')
+            try {
+                await amQsend('??WA-Pendaftaran is now Online', 'group')
+            } catch (e) {
+                logger.warn({ err: e?.message || e }, 'amQsend open notify failed')
+            }
+        }
+        this.instance.online = true
+        this.con00 = 0
+        this.cnt01 = 0
+        this.cntWait = 0
+        this.healAttempts = 0
+        this.reconnecting = false
+        this.lastSeenAt = Date.now()
+        if (this.connectTimer) {
+            clearTimeout(this.connectTimer)
+            this.connectTimer = null
+        }
+        console.log('                      ▲WA-81 connection Up')
+        // if (['all', 'connection', 'connection.update', 'connection:open',].some((e) => config.webhookAllowedEvents.includes(e)))
+        await this.SendWebhook(
+            'Wa.81.connection up',
+            {
+                connection: connection,
+                tm: cTimeStamp(),
+                sn: new Date().getTime(),
+            },
+            this.key
+        )
+        await amQsend('🟢WA-81 connection Up')
+        await gw_notif2('t')
+        // await sock.sendMessage(this.ID_rsdGw, { text: 'WA-81 connection up🙏🏻' })
+        await this.attemptReSend()
+        if (this.info2group > 0) {
+            this.info2group = 0
+            await this.__NoteSet(this.key, {
+                tm: cTimeStamp(),
+                info2group: this.info2group,
+                xConnState: this.xConnState,
+            })
+            await amQsend('🟢WA-Pendaftaran is now Online', 'group')
+        }
+        console.log('\n')
+    }
+
+    async renderQrUpdate(qr, gen, connection) {
+        console.log(`requesting QR  @${connection}`)
+        await amQsend('⚡️ WA-81 requesting QRCode!')
+        await amQsend('⚡️ WA-Pendaftaran requesting QRCode!', 'group')
+        console.log(
+            await QRCode.toString(qr, { type: 'terminal', small: true })
+        )
+        QRCode.toDataURL(qr).then((url) => {
+            if (gen !== this.socketGen) return
+            this.xConnState = false
+            this.instance.qr = url
+            this.instance.lastQrAt = Date.now()
+            // NOTE: qrRetry sudah dinaikkan sekali di blok simpan QR
+            // (atas). Dulu dinaikkan dua kali di sini sehingga batas
+            // maxRetryQr cepat tercapai dan socket ditutup sebelum QR
+            // sempat discan.
+            if (this.pairingMode) this.instance.qrRetry = 0
+            // Hitung mundur 60 detik sampai QR digantikan yang baru.
+            let countdown = 60
+            this.instance.timercountdown = countdown
+            if (this.instance.qrTimer) clearInterval(this.instance.qrTimer)
+            this.instance.qrTimer = setInterval(() => {
+                countdown--
+                this.instance.timercountdown = countdown
+                if (countdown <= 0) {
+                    clearInterval(this.instance.qrTimer)
+                    this.instance.qrTimer = null
+                    this.instance.qr = ''
+                    this.instance.timercountdown = 'QRcode expired'
+                }
+            }, 1000)
+            this.__NoteSet(this.key, {
+                s_qr: cTimeStamp(),
+                xConnState: this.xConnState,
+            })
+            if (this.instance.qrRetry >= config.instance.maxRetryQr) {
+                this.clearQrState()
+                this.instance.lastError =
+                    'QR berkali-kali tidak discan, koneksi dihentikan'
+                logger.info('socket connection terminated')
+                try {
+                    this.stopSocket()
+                } catch {
+                    /* ignore */
+                }
+                amQsend(
+                    '⚡️ WA-Pendaftaran connection terminated.',
+                    'group'
+                )
+                this.info2group++
+                this.__NoteSet(this.key, {
+                    s_qr_out: cTimeStamp(),
+                    info2group: this.info2group,
+                    xConnState: this.xConnState,
+                })
+            }
+        })
+    }
+
     setHandler(gen = this.socketGen) {
         logger.info('Info: setHandler...')
         const sock = this.instance.sock
@@ -630,386 +1008,49 @@ class WhatsAppInstance {
             this.lastSeenAt = Date.now()
             const { connection, lastDisconnect, qr } = update
 
-            // Simpan QR code jika tersedia
-            if (qr) {
-                this.instance.qrList = this.instance.qrList || []
-                this.instance.qrList.push(qr)
-                // Keep only last 3 QRs to prevent memory leak
-                if (this.instance.qrList.length > 3) {
-                    this.instance.qrList.shift()
-                }
-                this.instance.qrRetry++
-                console.log(`QR #${this.instance.qrRetry} received (${qr.length} chars)`)
-                // Reset timeout tiap QR baru: pengguna masih memindai, jangan di-heal.
-                this.armConnectTimer(gen)
-            }
+            try {
+                // Simpan QR code jika tersedia
+                if (qr) this.saveQrUpdate(qr, gen)
 
-            // Update appState berdasarkan status koneksi
-            if (connection === 'open') {
-                this.appState = 'CONNECTED'
-                this.pairingMode = false
-                this.instance.pairingCode = ''
-                this.instance.pairingError = null
-            } else if (connection === 'connecting') {
-                this.appState = 'Connecting...' + (qr ? '| QR Available' : '')
-            } else if (qr && !connection) {
-                this.appState = 'Waiting for QR Scan'
-            }
-
-            if (connection === 'connecting') {
-                this.con00++
-                if (this.con00 % 2 === 1) {
-                    this.prevMsgId = []
-                    this.prevMsgTd = []
-                    this.pInfoLate1 = []
-                    await this.SendWebhook(
-                        `Wa81.connecting... #${this.con00}\n${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
-                        )}`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-                    await amQsend(
-                        `⚡️⚠️Wa81.connecting... #${this.con00
-                        }\n${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
-                        )}`
-                    )
+                // Update appState berdasarkan status koneksi
+                if (connection === 'open') {
+                    this.appState = 'CONNECTED'
+                    this.pairingMode = false
+                    this.instance.pairingCode = ''
+                    this.instance.pairingError = null
+                } else if (connection === 'connecting') {
+                    this.appState =
+                        'Connecting...' + (qr ? '| QR Available' : '')
+                } else if (qr && !connection) {
+                    this.appState = 'Waiting for QR Scan'
                 }
-                if (this.con00 > 33) this.con00 = 0
-                await this.__NoteSet(this.key, { s_connecting: cTimeStamp() })
-                return
-            }
-            if (connection !== 'close') {
-                if (connection === undefined && this.instance.online === true)
-                    await this.SendWebhook(
-                        `Wa81.sts online: ${this.instance.online}`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-                else if (
-                    connection === 'open' &&
-                    this.instance.online === false
-                )
-                    await this.SendWebhook(
-                        `Wa81.conn.${connection}.................`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-                else if (
-                    connection !== undefined &&
-                    this.instance.online !== undefined
-                )
-                    await this.SendWebhook(
-                        `Wa81.conn.${connection}|${this.instance.online}`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-            }
 
-            if (connection === undefined) {
-                if (this.instance.online) {
-                    // Ping ke wa-gateway/hotline sim (ID_rsdGw) opsional.
-                    if (config.gateway?.pingEnabled) {
-                        try {
-                            await sock.sendMessage(this.ID_rsdGw, { text: '/dY""' })
-                        } catch (e) {
-                            logger.warn(
-                                { err: e?.message || e },
-                                'ping ke ID_rsdGw gagal (diabaikan)'
-                            )
-                        }
-                    }
-                    await amQsend('♻️WA-Pendaftaran is Online')
-                } else {
-                    // await amQsend('⛑WA-Pendaftaran is Offline')
-                    // await amQsend('⛑WA-Pendaftaran is Offline', 'group')
-                    // this.info2group++
-                    await this.__NoteSet(this.key, {
-                        s_undefined: cTimeStamp(),
-                        i_group: 1,
-                        info2group: this.info2group,
-                    })
-                }
-            } else if (connection === 'close') {
-                this.instance.online = false
-                this.con00 = 0
-                this.clearQrState()
-                const statusCode =
-                    lastDisconnect?.error?.output?.statusCode
-                const payload = lastDisconnect?.error?.output?.payload
-                this.instance.lastError =
-                    payload?.message ||
-                    lastDisconnect?.error?.error ||
-                    'connection closed'
-                if (this.suppressReconnect) {
-                    logger.info('connection.close diabaikan (reset pairing)')
+                // Group by connection
+                if (connection === 'connecting') {
+                    await this.handleConnecting(lastDisconnect)
                     return
                 }
-                if (this.healTimer) {
-                    logger.info('auto-heal sudah dijadwalkan, skip close ganda')
-                    return
-                }
-                const isLoggedOut = statusCode === DisconnectReason.loggedOut
-                if (!isLoggedOut) {
-                    const restartRequired =
-                        statusCode === DisconnectReason.restartRequired
-                    const reason =
-                        payload?.message ||
-                        lastDisconnect?.error?.message ||
-                        `code=${statusCode ?? '-'}`
-                    if (restartRequired) {
-                        // restartRequired (515) bukan error: jangan backoff panjang.
-                        this.healAttempts = Math.max(0, this.healAttempts - 1)
-                    }
-                    this.cnt01 = this.healAttempts
-                    // Jadwalkan auto-heal paling awal; notifikasi jaringan tidak boleh menahan reconnect.
-                    this.scheduleHeal(
-                        `disconnect code=${statusCode ?? '-'}${
-                            restartRequired ? ' (restart required)' : ''
-                        }: ${reason}`,
-                        restartRequired
+
+                await this.handleConnectionWebhook(connection)
+
+                if (connection === undefined) {
+                    await this.handleUndefinedConnection(sock)
+                } else if (connection === 'close') {
+                    const proceed = await this.handleCloseConnection(
+                        connection,
+                        lastDisconnect
                     )
+                    if (proceed === false) return
+                } else if (connection === 'open') {
+                    await this.handleOpenConnection(connection)
                 }
-                await this.SendWebhook(
-                    `Wa81.close.${statusCode}`,
-                    { connection: connection },
-                    this.key
+
+                if (qr) await this.renderQrUpdate(qr, gen, connection)
+            } catch (e) {
+                logger.error(
+                    { err: e?.message || e, connection },
+                    'connection.update handler error'
                 )
-                await this.__NoteSet(this.key, { s_close: cTimeStamp() })
-                if (!isLoggedOut) {
-                    console.log(payload, `#${this.cnt01}\n`)
-                    await this.SendWebhook(
-                        `Wa81.disconnected #${this.cnt01} ${JSON.stringify(
-                            payload
-                        )}`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
-                    // {"statusCode":515,"error":"Unknown","message":"Stream Errored (restart required)"}
-                    // {"statusCode":408,"error":"Request Time-out","message":"Connection was lost"}
-                    // {"statusCode":428,"error":"Precondition Required","message":"Connection Terminated"}
-                    let mx = `WA81.disconnected\n${JSON.stringify(payload)}`
-                    await this.__NoteSet(this.key, { conn_close: mx })
-                    await amQsend(mx)
-                } else {
-                    logger.info('STATE: Connection loggedOut')
-                    logger.info(lastDisconnect?.error?.output)
-                    this.reconnecting = false
-                    this.healAttempts = 0
-                    // Hentikan socket + watcher dulu (hindari bentrok tulis file sesi).
-                    try {
-                        await this.stopSocket()
-                    } catch (e) {
-                        logger.warn(
-                            { err: e?.message || e },
-                            'STATE: stopSocket saat loggedOut gagal (ignored)'
-                        )
-                    }
-                    try {
-                        const dir = this.authDir()
-                        if (dir) {
-                            logger.info(`STATE: Remove session folder ${dir}`)
-                            await fsp.rm(dir, { recursive: true, force: true })
-                        }
-                    } catch (e) {
-                        logger.warn(
-                            { err: e?.message || e },
-                            'STATE: gagal hapus folder sesi loggedOut (ignored)'
-                        )
-                    }
-
-                    // Sesi pairing gagal total (server menolak koneksi).
-                    // Keluar dari pairingMode supaya UI menampilkan error
-                    // dan tombol "Mulai Pairing" bisa dicoba lagi, bukan
-                    // spinner "Menunggu scan QR" selamanya di socket mati.
-                    if (this.pairingMode) {
-                        this.pairingMode = false
-                        this.instance.pairingError =
-                            'WhatsApp menolak koneksi pairing (401). Pastikan tidak ada instance lain yang memakai akun ini, lalu coba lagi.'
-                    }
-                    this.xConnState = false
-                    let mx = `WA-Pendaftaran loggedOut\n${JSON.stringify(payload)}`
-                    try {
-                        await this.SendWebhook(
-                            `Wa81.LoggedOut ${JSON.stringify(payload)}`,
-                            { tm: cTimeStamp(), sn: new Date().getTime() },
-                            this.key
-                        )
-                        await amQsend(mx)
-                        if (
-                            this.collection &&
-                            typeof this.collection.drop === 'function'
-                        ) {
-                            await this.collection.drop()
-                            logger.info('STATE: Droped collection')
-                            logger.info(
-                                'STATE: Connection status is Droped loggedOut'
-                            )
-                        } else {
-                            logger.info(
-                                'STATE: skip collection.drop (no mongo collection)'
-                            )
-                        }
-                    } catch (e) {
-                        logger.warn(
-                            { err: e?.message || e },
-                            'STATE: cleanup loggedOut gagal (ignored)'
-                        )
-                    }
-                }
-            } else if (connection === 'open') {
-                if (config.mongoose.enabled) {
-                    // let alreadyThere = await Chat.findOne({ key: this.key }).exec()
-                    // if (!alreadyThere) {
-                    //     const saveChat = new Chat({ key: this.key })
-                    //     await saveChat.save()
-                    // }
-                    try {
-                        const collection = await getCollection()
-                        if (collection) {
-                            const alreadyThere = await collection.findOne({
-                                key: this.key,
-                            })
-                            if (!alreadyThere) {
-                                await collection.insertOne({
-                                    key: this.key,
-                                    chat: [],
-                                })
-                            }
-                        }
-                    } catch (e) {
-                        logger.warn(
-                            { err: e?.message || e },
-                            'MongoDB tidak tersedia, skip init chat'
-                        )
-                    }
-                }
-                await this.__NoteSet(this.key, { s_open: cTimeStamp() })
-
-                try {
-                    const d = await this.__NoteGet(this.key)
-                    if (d) {
-                        console.log(`await __NoteGet(${this.key}) ::`, d)
-                        if (d.xConnState === false)
-                            this.xConnState = d.xConnState
-                        if (d.info2group) this.info2group = d.info2group
-                    }
-                } catch (err) {
-                    console.log(`\n\n::::ERROR test01`, err)
-                    await amQsend(`⚠️Wa81 ERR test01 ${err}`)
-                }
-
-                if (!this.xConnState) {
-                    this.xConnState = true
-                    await this.__NoteSet(this.key, {
-                        i_group: 0,
-                        tm: cTimeStamp(),
-                        info2group: this.info2group,
-                        xConnState: this.xConnState,
-                    })
-                    console.log('??WA-Pendaftaran is Online')
-                    try {
-                        await amQsend('??WA-Pendaftaran is now Online', 'group')
-                    } catch (e) {
-                        logger.warn({ err: e?.message || e }, 'amQsend open notify failed')
-                    }
-                }
-                this.instance.online = true
-                this.con00 = 0
-                this.cnt01 = 0
-                this.cntWait = 0
-                this.healAttempts = 0
-                this.reconnecting = false
-                this.lastSeenAt = Date.now()
-                if (this.connectTimer) {
-                    clearTimeout(this.connectTimer)
-                    this.connectTimer = null
-                }
-                console.log('                      ▲WA-81 connection Up')
-                // if (['all', 'connection', 'connection.update', 'connection:open',].some((e) => config.webhookAllowedEvents.includes(e)))
-                await this.SendWebhook(
-                    'Wa.81.connection up',
-                    {
-                        connection: connection,
-                        tm: cTimeStamp(),
-                        sn: new Date().getTime(),
-                    },
-                    this.key
-                )
-                await amQsend('🟢WA-81 connection Up')
-                await gw_notif2('t')
-                // await sock.sendMessage(this.ID_rsdGw, { text: 'WA-81 connection up🙏🏻' })
-                await this.attemptReSend()
-                if (this.info2group > 0) {
-                    this.info2group = 0
-                    await this.__NoteSet(this.key, {
-                        tm: cTimeStamp(),
-                        info2group: this.info2group,
-                        xConnState: this.xConnState,
-                    })
-                    await amQsend('🟢WA-Pendaftaran is now Online', 'group')
-                }
-                console.log('\n')
-            }
-
-            if (qr) {
-                console.log(`requesting QR  @${connection}`)
-                await amQsend('⚡️ WA-81 requesting QRCode!')
-                await amQsend('⚡️ WA-Pendaftaran requesting QRCode!', 'group')
-                console.log(
-                    await QRCode.toString(qr, { type: 'terminal', small: true })
-                )
-                QRCode.toDataURL(qr).then((url) => {
-                    if (gen !== this.socketGen) return
-                    this.xConnState = false
-                    this.instance.qr = url
-                    this.instance.lastQrAt = Date.now()
-                    // NOTE: qrRetry sudah dinaikkan sekali di blok simpan QR
-                    // (atas). Dulu dinaikkan dua kali di sini sehingga batas
-                    // maxRetryQr cepat tercapai dan socket ditutup sebelum QR
-                    // sempat discan.
-                    if (this.pairingMode) this.instance.qrRetry = 0
-                    // Hitung mundur 60 detik sampai QR digantikan yang baru.
-                    let countdown = 60
-                    this.instance.timercountdown = countdown
-                    if (this.instance.qrTimer) clearInterval(this.instance.qrTimer)
-                    this.instance.qrTimer = setInterval(() => {
-                        countdown--
-                        this.instance.timercountdown = countdown
-                        if (countdown <= 0) {
-                            clearInterval(this.instance.qrTimer)
-                            this.instance.qrTimer = null
-                            this.instance.qr = ''
-                            this.instance.timercountdown = 'QRcode expired'
-                        }
-                    }, 1000)
-                    this.__NoteSet(this.key, {
-                        s_qr: cTimeStamp(),
-                        xConnState: this.xConnState,
-                    })
-                    if (this.instance.qrRetry >= config.instance.maxRetryQr) {
-                        this.clearQrState()
-                        this.instance.lastError =
-                            'QR berkali-kali tidak discan, koneksi dihentikan'
-                        logger.info('socket connection terminated')
-                        try {
-                            this.stopSocket()
-                        } catch {
-                            /* ignore */
-                        }
-                        amQsend(
-                            '⚡️ WA-Pendaftaran connection terminated.',
-                            'group'
-                        )
-                        this.info2group++
-                        this.__NoteSet(this.key, {
-                            s_qr_out: cTimeStamp(),
-                            info2group: this.info2group,
-                            xConnState: this.xConnState,
-                        })
-                    }
-                })
             }
         })
 
