@@ -25,6 +25,7 @@
 | `KEEP_ALIVE_INTERVAL_MS` | `20000` | Interval keep-alive Baileys (min 5000) |
 | `CONNECT_TIMEOUT_MS` | `60000` | Batas waktu menunggu koneksi/QR sampai `open` sebelum heal |
 | `HEAL_STALE_MS` | `180000` | Heal jika koneksi tidak ada aktivitas WS selama ini; `0` = nonaktif |
+| `LINKED_DEVICE_NAME` | dari `instance.key` | Nama linked device yang tampil di WhatsApp, mis. `wa-187-gw` |
 
 ## Menjalankan
 

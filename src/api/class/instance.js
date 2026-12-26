@@ -292,6 +292,16 @@ class WhatsAppInstance {
         }
     }
 
+    linkedDeviceBrowser() {
+        // Nama device WA di HP: `${browser[1]} (${browser[0]})`
+        const browserName =
+            process.env.CLIENT_BROWSER || config.browser?.browser || 'Chrome'
+        const [os, browser, version] = Browsers.appropriate(browserName)
+        const deviceName =
+            process.env.LINKED_DEVICE_NAME || this.key || os
+        return [deviceName, browser, version]
+    }
+
     scheduleHeal(reason, immediate = false) {
         if (this.stopping) return
         this.destroySocket()
@@ -351,7 +361,7 @@ class WhatsAppInstance {
                 ...this.socketConfig,
                 auth: state,
                 version,
-                browser: Browsers.ubuntu('Chrome'),
+                browser: this.linkedDeviceBrowser(),
                 syncFullHistory: false,
                 markOnlineOnConnect: false,
                 // Abaikan stanza WA Status/newsletter sebelum didekripsi
