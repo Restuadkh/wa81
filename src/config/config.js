@@ -59,6 +59,11 @@ const MARK_MESSAGES_READ = !!(
 const AMQP_URL = process.env.AMQP_URL || ''
 const AMQP_QUEUE_WA = process.env.AMQP_QUEUE_WA || 'wa_adm.notif'
 
+// Auto-healing socket WhatsApp (ms). 0 = watchdog stale dimatikan.
+const HEAL_CONNECT_TIMEOUT_MS = Number(process.env.HEAL_CONNECT_TIMEOUT_MS || 60_000)
+const HEAL_STALE_MS = Number(process.env.HEAL_STALE_MS ?? 180_000)
+const HEAL_MAX_DELAY_MS = Number(process.env.HEAL_MAX_DELAY_MS || 60_000)
+
 module.exports = {
     port: PORT,
     token: TOKEN,
@@ -96,5 +101,10 @@ module.exports = {
     amqp: {
         url: AMQP_URL,
         queueWa: AMQP_QUEUE_WA,
+    },
+    heal: {
+        connectTimeoutMs: Math.max(10_000, HEAL_CONNECT_TIMEOUT_MS),
+        staleMs: Math.max(0, HEAL_STALE_MS),
+        maxDelayMs: Math.max(5_000, HEAL_MAX_DELAY_MS),
     },
 }

@@ -1,43 +1,48 @@
-// const mongoose = require('mongoose')
-
-// const chatSchema = new mongoose.Schema({
-//     key: {
-//         type: String,
-//         required: [true, 'key is missing'],
-//         unique: true,
-//     },
-//     chat: {
-//         type: Array,
-//     },
-// })
-
-// const Chat = mongoose.model('Chat', chatSchema)
-
-// module.exports = Chat
-
-const { MongoClient } = require('mongodb')
-const dotenv = require('dotenv')
-dotenv.config()
+const logger = require('pino')()
 const config = require('../../config/config')
-const uri = config.mongoose.url /// || 'mongodb://localhost:27017'
 
-const client = new MongoClient(uri)
+// Pakai koneksi global yang dibuat server.js. Jangan buat koneksi sendiri:
+// kalau MONGODB_ENABLED=false atau Mongo tidak tersedia, semua operasi DB
+// cukup dilewati (return null / []) tanpa membuat service gagal.
+let indexReady = false
 
-let db
+function isMongoAvailable() {
+    if (!config.mongoose?.enabled) return false
+    const client = global.mongoClient
+    return !!(client && typeof client.db === 'function')
+}
 
 async function connectDB() {
-    if (!db) {
-        await client.connect()
-        db = client.db('wa_81a_') // ganti nama database
-        console.log('MongoDB connected')
+    if (!isMongoAvailable()) return null
+    try {
+        return global.mongoClient.db('wa_81a_') // ganti nama database
+    } catch (e) {
+        logger.warn({ err: e?.message || e }, 'MongoDB tidak tersedia, skip DB')
+        return null
     }
-    
-    return db
 }
+
 async function getCollection() {
     const db = await connectDB()
-    await db.collection('chats').createIndex({ key: 1 }, { unique: true })
-    return db.collection('chats')
+    if (!db) return null
+    try {
+        const collection = db.collection('chats')
+        if (!indexReady) {
+            try {
+                await collection.createIndex({ key: 1 }, { unique: true })
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'Gagal membuat index chats (lanjut tanpa index)'
+                )
+            }
+            indexReady = true
+        }
+        return collection
+    } catch (e) {
+        logger.warn({ err: e?.message || e }, 'MongoDB collection tidak tersedia')
+        return null
+    }
 }
 
 module.exports = { connectDB, getCollection }

@@ -6,6 +6,7 @@ module.exports = async function connectToCluster(uri) {
         const mongoClient = new MongoClient(uri, {
             useNewUrlParser: true,
             useUnifiedTopology: true,
+            serverSelectionTimeoutMS: 5_000,
         })
         logger.info('STATE: Connecting to MongoDB')
         await mongoClient.connect()

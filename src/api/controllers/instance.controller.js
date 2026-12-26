@@ -291,14 +291,26 @@ exports.list = async (req, res) => {
     if (req.query.active) {
         let instance = []
         const mc = global.mongoClient
-        if (!mc) {
-            return res.status(503).json({ error: true, message: 'MongoDB not connected' })
+        if (!config.mongoose.enabled || !mc) {
+            return res.json({
+                error: false,
+                message: 'MongoDB tidak tersedia, daftar instance dilewati',
+                data: instance,
+            })
         }
-        const db = mc.db('wa_81a_')
-        const result = await db.listCollections().toArray()
-        result.forEach((collection) => {
-            instance.push(collection.name)
-        })
+        try {
+            const db = mc.db('wa_81a_')
+            const result = await db.listCollections().toArray()
+            result.forEach((collection) => {
+                instance.push(collection.name)
+            })
+        } catch (e) {
+            return res.json({
+                error: false,
+                message: 'MongoDB tidak tersedia, daftar instance dilewati',
+                data: instance,
+            })
+        }
 
         return res.json({
             error: false,

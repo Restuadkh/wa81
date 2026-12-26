@@ -91,6 +91,35 @@ async function resolveVersion() {
     return versionPromise
 }
 
+// Logger Baileys tanpa banjir noise WA Status / newsletter yang memang wajar.
+function makeBaileysLogger(level) {
+    const dest = pino.destination({ dest: 1, sync: false })
+    const noisy = (obj) => {
+        const jid = String(obj?.key?.remoteJid || obj?.sender || '')
+        const msg = String(obj?.msg || obj?.message || '')
+        const err = String(obj?.err?.message || obj?.error?.message || '')
+        return (
+            jid.includes('status@broadcast') ||
+            /failed to decrypt message/i.test(msg) ||
+            /no sender key record/i.test(err) ||
+            /transactWith failed/i.test(msg)
+        )
+    }
+    return pino(
+        { level: level || 'info' },
+        {
+            write(line) {
+                try {
+                    if (noisy(JSON.parse(line))) return
+                } catch {
+                    /* bukan JSON -> teruskan */
+                }
+                dest.write(line)
+            },
+        }
+    )
+}
+
 class WhatsAppInstance {
     socketConfig = {
         defaultQueryTimeoutMs: undefined,
@@ -98,9 +127,11 @@ class WhatsAppInstance {
         connectTimeoutMs: 60_000,     // handshake lebih longgar (default 20s)
         keepAliveIntervalMs: 20_000,  // ping lebih sering agar NAT/idle tidak memutus
         syncFullHistory: false,       // jangan tarik riwayat penuh (beban koneksi)
-        logger: pino({
-            level: config.log.level,
-        }),
+        // Abaikan stanza status@broadcast & newsletter sebelum didekripsi.
+        shouldIgnoreJid: (jid) =>
+            String(jid || '').includes('status@broadcast') ||
+            String(jid || '').endsWith('@newsletter'),
+        logger: makeBaileysLogger(config.log.level),
     }
     axiosInstance = axios.create({ baseURL: config.webhookUrl })
     key = 'wa-81-adm'
@@ -111,12 +142,21 @@ class WhatsAppInstance {
     pairingMode = false
     suppressReconnect = false
     reconnecting = false
+    stopping = false
+    socketGen = 0
+    healTimer = null
+    connectTimer = null
+    staleTimer = null
+    lastSeenAt = 0
+    healAttempts = 0
+    connectTimeoutMs = config.heal.connectTimeoutMs
+    healStaleMs = config.heal.staleMs
+    maxHealDelayMs = config.heal.maxDelayMs
     xConnState = true
     stsIniT = new Date().toISOString()
     con00 = 0
     cnt01 = 0
     cntWait = 3_333
-    reconnecting = false
     maxReconnectDelay = 300_000
     info2group = 0
     nBEerror = 0
@@ -244,10 +284,28 @@ class WhatsAppInstance {
         }
     }
 
+    clearWatchers() {
+        if (this.healTimer) {
+            clearTimeout(this.healTimer)
+            this.healTimer = null
+        }
+        if (this.connectTimer) {
+            clearTimeout(this.connectTimer)
+            this.connectTimer = null
+        }
+        if (this.staleTimer) {
+            clearInterval(this.staleTimer)
+            this.staleTimer = null
+        }
+    }
+
     // Tutup socket lama tanpa memicu auto-reconnect (listener dilepas lebih dulu).
     async stopSocket() {
         const sock = this.instance.sock
         this.instance.sock = null
+        // Semua event dari socket lama otomatis diabaikan oleh generation guard.
+        this.socketGen += 1
+        this.clearWatchers()
         if (!sock) return
         try {
             sock.ev?.removeAllListeners?.()
@@ -266,11 +324,100 @@ class WhatsAppInstance {
         }
     }
 
+    // Timeout bila socket tidak kunjung open/QR (jaringan macet / handshake hang).
+    armConnectTimer(gen) {
+        if (this.connectTimer) {
+            clearTimeout(this.connectTimer)
+            this.connectTimer = null
+        }
+        if (!this.connectTimeoutMs || this.connectTimeoutMs <= 0) return
+        this.connectTimer = setTimeout(() => {
+            this.connectTimer = null
+            if (gen !== this.socketGen || this.stopping || this.suppressReconnect) return
+            if (this.instance.online) return
+            this.scheduleHeal(
+                `tidak terhubung dalam ${Math.round(this.connectTimeoutMs / 1000)}s`
+            )
+        }, this.connectTimeoutMs)
+    }
+
+    armWatchers(gen) {
+        this.lastSeenAt = Date.now()
+        this.armConnectTimer(gen)
+        if (this.staleTimer) {
+            clearInterval(this.staleTimer)
+            this.staleTimer = null
+        }
+        if (!this.healStaleMs || this.healStaleMs <= 0) return
+        const tick = Math.max(
+            10_000,
+            Math.min(Math.floor(this.healStaleMs / 2), 60_000)
+        )
+        this.staleTimer = setInterval(() => {
+            if (gen !== this.socketGen || this.stopping || this.suppressReconnect) return
+            if (this.healTimer) return
+            const sock = this.instance.sock
+            if (!sock || !this.instance.online) return
+            if (sock.ws && sock.ws.isOpen === false) {
+                this.scheduleHeal('websocket tertutup saat status online')
+                return
+            }
+            if (Date.now() - this.lastSeenAt > this.healStaleMs) {
+                this.scheduleHeal(
+                    `koneksi tidak aktif > ${Math.round(this.healStaleMs / 1000)}s`
+                )
+            }
+        }, tick)
+    }
+
+    // Auto-healing terpusat: satu jalur reconnect, backoff + jitter + cap.
+    scheduleHeal(reason, immediate = false) {
+        if (this.stopping || this.suppressReconnect) return
+        if (this.healTimer) return
+        try {
+            this.stopSocket()
+        } catch {
+            /* ignore */
+        }
+        this.instance.online = false
+        if (!immediate) this.healAttempts += 1
+        const cap = Math.max(5_000, this.maxHealDelayMs)
+        const exp = Math.min(Math.max(this.healAttempts - 1, 0), 6)
+        let delay = immediate
+            ? 1_500
+            : Math.min(cap, 2000 * 2 ** exp)
+        delay += Math.floor(Math.random() * 1000)
+        this.cntWait = delay
+        this.reconnecting = true
+        logger.warn(
+            { key: this.key, reason, delay, attempt: this.healAttempts },
+            'auto-heal dijadwalkan'
+        )
+        this.healTimer = setTimeout(async () => {
+            this.healTimer = null
+            if (this.stopping || this.suppressReconnect) {
+                this.reconnecting = false
+                return
+            }
+            try {
+                await this.init('restart')
+            } catch (err) {
+                logger.error(
+                    { err: err?.message || err },
+                    'auto-heal init gagal, coba lagi'
+                )
+                this.reconnecting = false
+                this.scheduleHeal('init gagal')
+            }
+        }, delay)
+    }
+
     // Hapus sesi tersimpan + hentikan socket. Dipakai untuk logout / pairing ulang.
     async resetAuth() {
         this.suppressReconnect = true
         this.pairingMode = false
         this.reconnecting = false
+        this.healAttempts = 0
         this.clearQrState()
         await this.stopSocket()
         this.instance.online = false
@@ -338,6 +485,8 @@ class WhatsAppInstance {
             this.instance.pairingAt = Date.now()
             this.instance.pairingError = null
             this.instance.lastError = null
+            // Beri waktu pengguna memasukkan kode sebelum connect-timeout heal.
+            this.armConnectTimer(this.socketGen)
             logger.info(`[${this.key}] pairing code diminta untuk ${phoneNumber}`)
             return code
         } catch (e) {
@@ -357,8 +506,18 @@ class WhatsAppInstance {
             this.prevMsgTd = []
             this.pInfoLate1 = []
         }
-        const mc = global.mongoClient
-        this.collection = mc ? mc.db('wa81-a').collection(this.key) : null
+        this.collection = null
+        try {
+            const mc = global.mongoClient
+            if (config.mongoose.enabled && mc && typeof mc.db === 'function') {
+                this.collection = mc.db('wa81-a').collection(this.key)
+            }
+        } catch (e) {
+            logger.warn(
+                { err: e?.message || e },
+                'STATE: MongoDB tidak tersedia, collection dilewati'
+            )
+        }
         // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
         const { state, saveCreds } = await useMultiFileAuthState(
             this.authDir()
@@ -373,7 +532,21 @@ class WhatsAppInstance {
         } catch (err) {
             logger.warn({ err: err.message }, 'Tidak bisa mengambil versi WA terbaru, memakai versi bawaan Baileys')
         }
-        this.instance.sock = makeWASocket(this.socketConfig)
+        const sock = makeWASocket(this.socketConfig)
+        this.instance.sock = sock
+        const gen = ++this.socketGen
+        this.lastSeenAt = Date.now()
+        // Frame apa pun dari server WA (termasuk balasan keep-alive) = koneksi hidup.
+        try {
+            sock.ws?.on?.('message', () => {
+                if (gen === this.socketGen) this.lastSeenAt = Date.now()
+            })
+        } catch {
+            /* ignore */
+        }
+        // Pasang handler + watcher segera supaya event awal (QR/open/close) tidak terlewat.
+        this.setHandler(gen)
+        this.armWatchers(gen)
         await amQsend(
             `Wa81 init ...${sts}\ndf:${this.diskSts}\n${this.stsIniT}`
         )
@@ -383,7 +556,6 @@ class WhatsAppInstance {
             { tm: cTimeStamp(), sn: new Date().getTime() },
             this.key
         )
-        this.setHandler()
         console.log(
             `:::IsOnline? ${this.instance.online} ${this.appState}::: Init WhatsAppInstance ---------------------------------------☑️?`
         )
@@ -443,14 +615,19 @@ class WhatsAppInstance {
         }
     }
 
-    setHandler() {
+    setHandler(gen = this.socketGen) {
         logger.info('Info: setHandler...')
         const sock = this.instance.sock
         // on credentials update save state
-        sock?.ev.on('creds.update', this.authState.saveCreds)
+        sock?.ev.on('creds.update', () => {
+            if (gen !== this.socketGen) return
+            this.authState.saveCreds()
+        })
 
         // on socket closed, opened, connecting
         sock?.ev.on('connection.update', async (update) => {
+            if (gen !== this.socketGen) return // abaikan event dari socket lama
+            this.lastSeenAt = Date.now()
             const { connection, lastDisconnect, qr } = update
 
             // Simpan QR code jika tersedia
@@ -463,6 +640,8 @@ class WhatsAppInstance {
                 }
                 this.instance.qrRetry++
                 console.log(`QR #${this.instance.qrRetry} received (${qr.length} chars)`)
+                // Reset timeout tiap QR baru: pengguna masih memindai, jangan di-heal.
+                this.armConnectTimer(gen)
             }
 
             // Update appState berdasarkan status koneksi
@@ -546,38 +725,53 @@ class WhatsAppInstance {
                 this.instance.online = false
                 this.con00 = 0
                 this.clearQrState()
+                const statusCode =
+                    lastDisconnect?.error?.output?.statusCode
+                const payload = lastDisconnect?.error?.output?.payload
                 this.instance.lastError =
-                    lastDisconnect?.error?.output?.payload?.message ||
+                    payload?.message ||
                     lastDisconnect?.error?.error ||
                     'connection closed'
                 if (this.suppressReconnect) {
                     logger.info('connection.close diabaikan (reset pairing)')
                     return
                 }
-                if (this.reconnecting) {
-                    logger.info('reconnect sudah berjalan, skip')
+                if (this.healTimer) {
+                    logger.info('auto-heal sudah dijadwalkan, skip close ganda')
                     return
                 }
+                const isLoggedOut = statusCode === DisconnectReason.loggedOut
+                if (!isLoggedOut) {
+                    const restartRequired =
+                        statusCode === DisconnectReason.restartRequired
+                    const reason =
+                        payload?.message ||
+                        lastDisconnect?.error?.message ||
+                        `code=${statusCode ?? '-'}`
+                    if (restartRequired) {
+                        // restartRequired (515) bukan error: jangan backoff panjang.
+                        this.healAttempts = Math.max(0, this.healAttempts - 1)
+                    }
+                    this.cnt01 = this.healAttempts
+                    // Jadwalkan auto-heal paling awal; notifikasi jaringan tidak boleh menahan reconnect.
+                    this.scheduleHeal(
+                        `disconnect code=${statusCode ?? '-'}${
+                            restartRequired ? ' (restart required)' : ''
+                        }: ${reason}`,
+                        restartRequired
+                    )
+                }
                 await this.SendWebhook(
-                    `Wa81.close.${lastDisconnect?.error?.output?.statusCode}`,
+                    `Wa81.close.${statusCode}`,
                     { connection: connection },
                     this.key
                 )
                 await this.__NoteSet(this.key, { s_close: cTimeStamp() })
-                if (
-                    lastDisconnect?.error?.output?.statusCode !==
-                    DisconnectReason.loggedOut
-                ) {
-                    this.reconnecting = false
-                    this.cnt01 = 0
-                    // this.cnt01++
-                    console.log(
-                        lastDisconnect?.error?.output?.payload,
-                        `#${this.cnt01}\n`
-                    )
+                if (!isLoggedOut) {
+                    console.log(payload, `#${this.cnt01}\n`)
                     await this.SendWebhook(
                         `Wa81.disconnected #${this.cnt01} ${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
+                            payload
                         )}`,
                         { tm: cTimeStamp(), sn: new Date().getTime() },
                         this.key
@@ -585,78 +779,36 @@ class WhatsAppInstance {
                     // {"statusCode":515,"error":"Unknown","message":"Stream Errored (restart required)"}
                     // {"statusCode":408,"error":"Request Time-out","message":"Connection was lost"}
                     // {"statusCode":428,"error":"Precondition Required","message":"Connection Terminated"}
-                    let mx = `⚡️🔴WA81.disconnected\n${JSON.stringify(
-                        lastDisconnect?.error?.output?.payload
-                    )}`
+                    let mx = `WA81.disconnected\n${JSON.stringify(payload)}`
                     await this.__NoteSet(this.key, { conn_close: mx })
                     await amQsend(mx)
-
-
-                    // hitung delay: exponential backoff + jitter, di-cap
-                    const attempt = Math.min(this.cnt01, 8)
-                    let delay = Math.min(this.maxReconnectDelay, 2000 * (2 ** attempt))
-                    // untuk error timeout/stream yang sering sembuh cepat, jangan terlalu lama
-                    if (/408|428|restart required|Stream Errored/i.test(mx)) {
-                        delay = Math.min(delay, 15_000)
-                    }
-                    delay = delay + Math.floor(Math.random() * 2000) // jitter
-                    this.cntWait = delay
-
-                    await sleep(delay)
-                    // (hapus/biarkan log attempt; JANGAN process.exit)
-                    this.reconnecting = true
-                    try {
-                        await this.init('restart')
-                    } catch (err) {
-                        logger.error({ err: err?.message || err }, 'restart init failed')
-                    } finally {
-                        this.reconnecting = false
-                    }
-                    // if (/Method Not Allowed/is.test(mx)) {
-                    //     mx = mx.replace('WA81.', 'Wa-Pendaftaran ')
-                    //     await amQsend('😱' + mx)
-                    //     if (this.cnt01 === 1) this.cnt01++
-                    //     this.cntWait += 900_000
-                    // }
-
-                    // if (this.cnt01 === 2) {
-                    //     await amQsend(mx, 'group')
-                    //     this.info2group++
-                    //     await this.__NoteSet(this.key, {
-                    //         conn_close: cTimeStamp(),
-                    //         i_group: 1,
-                    //         info2group: this.info2group,
-                    //     })
-                    // }
-
-                    // this.cntWait += 19_000
-                    // if (/408/is.test(mx) || /428/is.test(mx)) {
-                    //     if (this.cntWait < 900_000) this.cntWait = 3_777
-                    // } else if (/restart required/is.test(mx)) {
-                    //     if (this.cntWait < 900_000) this.cntWait = 1_111
-                    //     this.cnt01 = 0
-                    // }
-
-                    // if (this.cnt01 % 33 === 0)
-                    //     await this.SendWebhook(
-                    //         `Wa81.attempt to reset...`,
-                    //         { tm: cTimeStamp(), sn: new Date().getTime() },
-                    //         this.key
-                    //     )
-                    // await sleep(this.cntWait)
-                    // if (this.cnt01 % 33 === 0) {
-                    //     logger.warn('reconnect counter kelipatan 33; lanjut reconnect (process.exit dinonaktifkan)')
-                    // }
-                    // setTimeout(async () => {
-                    //     try {
-                    //         await this.init('restart')
-                    //     } catch (err) {
-                    //         logger.error({ err: err?.message || err }, 'restart init failed')
-                    //     }
-                    // }, 1_234)
                 } else {
                     logger.info('STATE: Connection loggedOut')
                     logger.info(lastDisconnect?.error?.output)
+                    this.reconnecting = false
+                    this.healAttempts = 0
+                    // Hentikan socket + watcher dulu (hindari bentrok tulis file sesi).
+                    try {
+                        await this.stopSocket()
+                    } catch (e) {
+                        logger.warn(
+                            { err: e?.message || e },
+                            'STATE: stopSocket saat loggedOut gagal (ignored)'
+                        )
+                    }
+                    try {
+                        const dir = this.authDir()
+                        if (dir) {
+                            logger.info(`STATE: Remove session folder ${dir}`)
+                            await fsp.rm(dir, { recursive: true, force: true })
+                        }
+                    } catch (e) {
+                        logger.warn(
+                            { err: e?.message || e },
+                            'STATE: gagal hapus folder sesi loggedOut (ignored)'
+                        )
+                    }
+
                     // Sesi pairing gagal total (server menolak koneksi).
                     // Keluar dari pairingMode supaya UI menampilkan error
                     // dan tombol "Mulai Pairing" bisa dicoba lagi, bukan
@@ -666,45 +818,35 @@ class WhatsAppInstance {
                         this.instance.pairingError =
                             'WhatsApp menolak koneksi pairing (401). Pastikan tidak ada instance lain yang memakai akun ini, lalu coba lagi.'
                     }
-                    await this.SendWebhook(
-                        `Wa81.LoggedOut ${JSON.stringify(
-                            lastDisconnect?.error?.output?.payload
-                        )}`,
-                        { tm: cTimeStamp(), sn: new Date().getTime() },
-                        this.key
-                    )
                     this.xConnState = false
-                    let mx = `🔴WA-Pendaftaran loggedOut\n${JSON.stringify(
-                        lastDisconnect?.error?.output?.payload
-                    )}`
-                    // await fsp.rm(`../session/${this.key}`, {
-                    //     recursive: true,
-                    //     force: true,
-                    // })
-                    // console.log(
-                    //     `STATE: Remove session folder ../session/${this.key}`
-                    // )
-                    await amQsend(`🔴${mx}`)
-                    // await amQsend(`🔴${mx}`, 'group')
-                    // await this.__NoteSet(this.key, {
-                    //     conn_loggedOut: cTimeStamp(),
-                    //     i_group: 1,
-                    //     xConnState: this.xConnState,
-                    //     rmk: mx,
-                    // })
-                    await sleep(5_555)
+                    let mx = `WA-Pendaftaran loggedOut\n${JSON.stringify(payload)}`
                     try {
-                        if (this.collection && typeof this.collection.drop === 'function') {
+                        await this.SendWebhook(
+                            `Wa81.LoggedOut ${JSON.stringify(payload)}`,
+                            { tm: cTimeStamp(), sn: new Date().getTime() },
+                            this.key
+                        )
+                        await amQsend(mx)
+                        if (
+                            this.collection &&
+                            typeof this.collection.drop === 'function'
+                        ) {
                             await this.collection.drop()
                             logger.info('STATE: Droped collection')
-                            logger.info('STATE: Connection status is Droped loggedOut')
+                            logger.info(
+                                'STATE: Connection status is Droped loggedOut'
+                            )
                         } else {
-                            logger.info('STATE: skip collection.drop (no mongo collection)')
+                            logger.info(
+                                'STATE: skip collection.drop (no mongo collection)'
+                            )
                         }
                     } catch (e) {
-                        logger.warn({ err: e?.message || e }, 'STATE: collection.drop failed (ignored)')
+                        logger.warn(
+                            { err: e?.message || e },
+                            'STATE: cleanup loggedOut gagal (ignored)'
+                        )
                     }
-                    // process.exit(-1)
                 }
             } else if (connection === 'open') {
                 if (config.mongoose.enabled) {
@@ -713,17 +855,24 @@ class WhatsAppInstance {
                     //     const saveChat = new Chat({ key: this.key })
                     //     await saveChat.save()
                     // }
-                    const collection = await getCollection()
-
-                    const alreadyThere = await collection.findOne({
-                        key: this.key,
-                    })
-
-                    if (!alreadyThere) {
-                        await collection.insertOne({
-                            key: this.key,
-                            chat: [],
-                        })
+                    try {
+                        const collection = await getCollection()
+                        if (collection) {
+                            const alreadyThere = await collection.findOne({
+                                key: this.key,
+                            })
+                            if (!alreadyThere) {
+                                await collection.insertOne({
+                                    key: this.key,
+                                    chat: [],
+                                })
+                            }
+                        }
+                    } catch (e) {
+                        logger.warn(
+                            { err: e?.message || e },
+                            'MongoDB tidak tersedia, skip init chat'
+                        )
                     }
                 }
                 await this.__NoteSet(this.key, { s_open: cTimeStamp() })
@@ -759,8 +908,14 @@ class WhatsAppInstance {
                 this.instance.online = true
                 this.con00 = 0
                 this.cnt01 = 0
-                this.cntWait = 0                
+                this.cntWait = 0
+                this.healAttempts = 0
                 this.reconnecting = false
+                this.lastSeenAt = Date.now()
+                if (this.connectTimer) {
+                    clearTimeout(this.connectTimer)
+                    this.connectTimer = null
+                }
                 console.log('                      ▲WA-81 connection Up')
                 // if (['all', 'connection', 'connection.update', 'connection:open',].some((e) => config.webhookAllowedEvents.includes(e)))
                 await this.SendWebhook(
@@ -796,6 +951,7 @@ class WhatsAppInstance {
                     await QRCode.toString(qr, { type: 'terminal', small: true })
                 )
                 QRCode.toDataURL(qr).then((url) => {
+                    if (gen !== this.socketGen) return
                     this.xConnState = false
                     this.instance.qr = url
                     this.instance.lastQrAt = Date.now()
@@ -823,14 +979,15 @@ class WhatsAppInstance {
                         xConnState: this.xConnState,
                     })
                     if (this.instance.qrRetry >= config.instance.maxRetryQr) {
-                        // close WebSocket connection
-                        this.instance.sock.ws.close()
-                        // remove all events
-                        this.instance.sock.ev.removeAllListeners()
-                        this.instance.qr = ''
+                        this.clearQrState()
                         this.instance.lastError =
                             'QR berkali-kali tidak discan, koneksi dihentikan'
                         logger.info('socket connection terminated')
+                        try {
+                            this.stopSocket()
+                        } catch {
+                            /* ignore */
+                        }
                         amQsend(
                             '⚡️ WA-Pendaftaran connection terminated.',
                             'group'
@@ -848,6 +1005,8 @@ class WhatsAppInstance {
 
         // on new mssage --------------------------------------------------------------------------------------
         sock?.ev.on('messages.upsert', async (m) => {
+            if (gen !== this.socketGen) return
+            this.lastSeenAt = Date.now()
             // console.log('Pesan Baru : ', JSON.stringify(m))
 
             if (m.type === 'prepend') {
@@ -1038,6 +1197,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('messages.delete', async (xx) => {
+            if (gen !== this.socketGen) return
             try {
                 await amQsend(`⚡️Wa81 m..delete\n${JSON.stringify(xx)}`)
                 await this.SendWebhook(
@@ -1052,6 +1212,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('messages.update', async (ms) => {
+            if (gen !== this.socketGen) return
             ms.map(async (m) => {
                 try {
                     if (
@@ -1076,6 +1237,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('chats.update', async (changedChat) => {
+            if (gen !== this.socketGen) return
             let nC = 0,
                 nw = 0,
                 tm = cTimeStamp()
@@ -1181,6 +1343,7 @@ class WhatsAppInstance {
 
         // on recive new chat
         sock?.ev.on('chats.upsert', async (newChat) => {
+            if (gen !== this.socketGen) return
             const chats = newChat.map((chat) => {
                 return { ...chat, messages: [] }
             })
@@ -1189,6 +1352,7 @@ class WhatsAppInstance {
 
         // on chat delete
         sock?.ev.on('chats.delete', async (deletedChats) => {
+            if (gen !== this.socketGen) return
             deletedChats.map((chat) => {
                 const index = this.instance.chats.findIndex(
                     (c) => c.id === chat
@@ -1202,6 +1366,7 @@ class WhatsAppInstance {
 
         // on receive all chats
         sock?.ev.on('chats.set', async ({ chats }) => {
+            if (gen !== this.socketGen) return
             console.log('\n::chats.dset', JSON.stringify(chats))
             this.instance.chats = []
             const recivedChats = chats.map((chat) => {
@@ -1218,6 +1383,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('groups.upsert', async (newChat) => {
+            if (gen !== this.socketGen) return
             console.log('groups.upsert', newChat)
             this.createGroupByApp(newChat)
             if (
@@ -1233,6 +1399,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('groups.update', async (newChat) => {
+            if (gen !== this.socketGen) return
             console.log('groups.update', newChat)
             this.updateGroupSubjectByApp(newChat)
             if (
@@ -1248,6 +1415,7 @@ class WhatsAppInstance {
         })
 
         sock?.ev.on('group-participants.update', async (newChat) => {
+            if (gen !== this.socketGen) return
             console.log('group-participants.update', newChat)
             this.updateGroupParticipantsByApp(newChat)
             if (
@@ -3444,13 +3612,18 @@ class WhatsAppInstance {
     //     return ChatObj
     // }
     async getChat(key = this.key) {
-        const collection = await getCollection()
-
-        const dbResult = await collection.findOne({
-            key,
-        })
-
-        return dbResult?.chat || []
+        try {
+            const collection = await getCollection()
+            if (!collection) return []
+            const dbResult = await collection.findOne({ key })
+            return dbResult?.chat || []
+        } catch (e) {
+            logger.warn(
+                { err: e?.message || e },
+                'MongoDB tidak tersedia, getChat dilewati'
+            )
+            return []
+        }
     }
 
     // create new group by application
@@ -3656,12 +3829,13 @@ class WhatsAppInstance {
     async deleteInstance(key) {
         try {
             const collection = await getCollection()
-
-            await collection.deleteOne({
-                key,
-            })
+            if (!collection) return
+            await collection.deleteOne({ key })
         } catch (e) {
-            logger.error('Error deleting document failed', e)
+            logger.warn(
+                { err: e?.message || e },
+                'Error deleting document failed (diabaikan)'
+            )
         }
     }
     // update db document -> chat
@@ -3675,7 +3849,7 @@ class WhatsAppInstance {
     async updateDb(object) {
         try {
             const collection = await getCollection()
-
+            if (!collection) return false
             await collection.updateOne(
                 { key: this.key },
                 {
@@ -3684,8 +3858,13 @@ class WhatsAppInstance {
                     },
                 }
             )
+            return true
         } catch (e) {
-            logger.error('Error updating document failed', e)
+            logger.warn(
+                { err: e?.message || e },
+                'MongoDB tidak tersedia, updateDb dilewati'
+            )
+            return false
         }
     }
 

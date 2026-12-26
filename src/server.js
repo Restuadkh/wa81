@@ -26,18 +26,48 @@ server = app.listen(config.port, async () => {
     logger.info(`Listening on port ${config.port}`)
     if (config.mongoose.enabled) {
         global.mongoClient = await connectToCluster(config.mongoose.url)
+        if (!global.mongoClient) {
+            logger.warn('MongoDB tidak tersedia; operasi DB akan dilewati')
+        }
     } else {
         global.mongoClient = null
+        logger.info('MongoDB disabled; operasi DB akan dilewati')
     }
     // global.mongoClient = await connectToCluster(config.mongoose.url)
     if (config.restoreSessionsOnStartup) {
-        logger.info(`Restoring Sessions...`)
-        const session = new Session()
-        let restoreSessions = await session.restoreSessions()
-        logger.info(`${restoreSessions.length} Session(s) Restored`)
-        amQsend(`⚠️WA.81 Restarting...🤔⚠️\nSession Restored: ${restoreSessions.length}`)
+        restoreSessionsWithRetry(1)
     }
 })
+
+// Restore sesi saat startup dengan retry supaya service tidak "bengong" jika gagal sesaat.
+async function restoreSessionsWithRetry(attempt = 1) {
+    try {
+        logger.info(`Restoring Sessions... (percobaan ${attempt})`)
+        const session = new Session()
+        const restoreSessions = await session.restoreSessions()
+        if (!restoreSessions || restoreSessions.length === 0) {
+            throw new Error('Tidak ada sesi yang berhasil di-restore')
+        }
+        logger.info(`${restoreSessions.length} Session(s) Restored`)
+        try {
+            amQsend(
+                `⚠️WA.81 Restarting...🤔⚠️\nSession Restored: ${restoreSessions.length}`
+            )
+        } catch {
+            /* ignore */
+        }
+    } catch (err) {
+        logger.error(
+            { err: err?.message || err },
+            'restore sessions gagal, akan dicoba lagi'
+        )
+        const delay = Math.min(
+            60_000,
+            5_000 * 2 ** Math.min(Math.max(attempt - 1, 0), 4)
+        )
+        setTimeout(() => restoreSessionsWithRetry(attempt + 1), delay)
+    }
+}
 
 const exitHandler = () => {
     if (server) {
@@ -74,14 +104,52 @@ const unexpectedErrorHandler = (error) => {
     exitHandler()
 }
 
-process.on('uncaughtException', unexpectedErrorHandler)
-process.on('unhandledRejection', unexpectedErrorHandler)
-
-process.on('SIGTERM', () => {
-    logger.info('SIGTERM received')
-    if (server) {
-        server.close()
+const unexpectedRejectionHandler = (reason) => {
+    const msg = reason?.stack || reason?.message || String(reason)
+    logger.error({ err: msg }, 'unhandledRejection (server tetap berjalan)')
+    try {
+        amQsend(`⚠️🥵WA.81 unhandledRejection\n${msg}`)
+    } catch {
+        /* ignore */
     }
-})
+}
+
+process.on('uncaughtException', unexpectedErrorHandler)
+// Rejection tidak langsung mematikan proses; healing per-socket tetap berjalan.
+process.on('unhandledRejection', unexpectedRejectionHandler)
+
+let shuttingDown = false
+const shutdown = async (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    logger.info(`${signal} received`)
+    try {
+        const instances = global.WhatsAppInstances || {}
+        for (const inst of Object.values(instances)) {
+            try {
+                inst.stopping = true
+                inst.suppressReconnect = true
+                await inst.stopSocket?.()
+            } catch (e) {
+                logger.warn(
+                    { err: e?.message || e },
+                    'gagal menutup socket saat shutdown'
+                )
+            }
+        }
+    } catch (e) {
+        logger.warn({ err: e?.message || e }, 'shutdown cleanup error')
+    }
+    if (server) {
+        server.close(() => process.exit(0))
+        const force = setTimeout(() => process.exit(0), 5000)
+        if (typeof force.unref === 'function') force.unref()
+    } else {
+        process.exit(0)
+    }
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
 
 module.exports = server
