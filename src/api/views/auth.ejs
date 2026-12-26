@@ -4,321 +4,294 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta http-equiv="Cache-Control" content="no-store" />
-        <title>Reconnect · WhatsApp Gateway</title>
+        <title>WhatsApp Gateway - Auth</title>
         <style>
             :root {
-                color-scheme: dark;
-                --bg: #0f172a;
-                --card: #16213a;
-                --panel: #1e293b;
-                --line: #334155;
-                --text: #e2e8f0;
-                --muted: #94a3b8;
-                --ok: #22c55e;
-                --warn: #f59e0b;
-                --danger: #ef4444;
-                --accent: #38bdf8;
+                --bg: #eef5f4;
+                --surface: #ffffff;
+                --text: #102a2e;
+                --muted: #5c7278;
+                --line: #dbe7e6;
+                --brand: #0f766e;
+                --brand-dark: #0b5c56;
+                --brand-soft: #e2f3f0;
+                --danger: #b42318;
+                --danger-soft: #fdecea;
+                --warn: #b45309;
+                --warn-soft: #fef3c7;
+                --ok: #0e7a4f;
+                --ok-soft: #e3f6ec;
+                --radius: 18px;
+                --shadow: 0 18px 50px -24px rgba(16, 42, 46, 0.35);
             }
-
-            * {
-                box-sizing: border-box;
-            }
-
+            * { box-sizing: border-box; }
+            html, body { margin: 0; padding: 0; }
             body {
-                margin: 0;
                 min-height: 100vh;
-                display: grid;
-                place-items: center;
-                padding: 24px;
-                background: radial-gradient(circle at top, #1e3a5f 0, var(--bg) 55%);
+                background: var(--bg);
                 color: var(--text);
-                font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+                font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+                line-height: 1.55;
+                -webkit-font-smoothing: antialiased;
             }
-
-            .shell {
-                width: min(760px, 100%);
-            }
-
-            .card {
-                background: var(--card);
-                border: 1px solid var(--line);
-                border-radius: 18px;
-                padding: 28px;
-                box-shadow: 0 24px 60px rgb(0 0 0 / 35%);
-            }
-
-            .head {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 16px;
-                align-items: flex-start;
-                justify-content: space-between;
-                margin-bottom: 24px;
-            }
-
-            .eyebrow {
-                margin: 0 0 6px;
-                color: var(--accent);
-                font-size: 12px;
-                font-weight: 700;
-                letter-spacing: 0.14em;
-                text-transform: uppercase;
-            }
-
-            h1 {
-                margin: 0;
-                font-size: clamp(24px, 4vw, 32px);
-            }
-
-            .sub {
-                margin: 8px 0 0;
-                color: var(--muted);
-                font-size: 14px;
-            }
-
-            .badge {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                padding: 8px 14px;
-                border-radius: 999px;
-                border: 1px solid var(--line);
-                background: var(--panel);
-                font-size: 13px;
-                font-weight: 600;
-                white-space: nowrap;
-            }
-
-            .badge::before {
-                content: '';
-                width: 8px;
-                height: 8px;
-                border-radius: 50%;
-                background: currentColor;
-            }
-
-            .badge--ok {
-                color: var(--ok);
-            }
-
-            .badge--warn {
-                color: var(--warn);
-            }
-
-            .badge--danger {
-                color: var(--danger);
-            }
-
-            .badge--loading {
-                color: var(--muted);
-            }
-
-            .grid {
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-                gap: 16px;
-            }
-
-            .panel {
-                background: var(--panel);
-                border: 1px solid var(--line);
-                border-radius: 14px;
-                padding: 18px;
-            }
-
-            .row {
-                display: flex;
-                justify-content: space-between;
-                gap: 12px;
-                padding: 9px 0;
-                border-bottom: 1px solid var(--line);
-                font-size: 14px;
-            }
-
-            .row:last-child {
-                border-bottom: 0;
-            }
-
-            .row span {
-                color: var(--muted);
-            }
-
-            code {
-                color: var(--accent);
-                font-size: 13px;
-            }
-
-            .panel-title {
-                margin: 0 0 12px;
-                font-size: 13px;
-                font-weight: 700;
-                color: var(--muted);
-                text-transform: uppercase;
-                letter-spacing: 0.08em;
-            }
-
-            #qrImage {
-                display: block;
-                width: min(220px, 100%);
-                margin: 0 auto;
-                padding: 10px;
-                border-radius: 10px;
-                background: #fff;
-            }
-
-            .hint {
-                margin: 12px 0 0;
-                color: var(--muted);
-                font-size: 12px;
-                text-align: center;
-            }
-
-            .actions {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 12px;
-                margin-top: 24px;
-            }
-
-            .btn {
-                appearance: none;
-                border: 1px solid transparent;
-                border-radius: 10px;
-                padding: 12px 18px;
-                font: inherit;
-                font-weight: 700;
-                cursor: pointer;
-                transition: transform 0.12s ease, opacity 0.12s ease;
-            }
-
-            .btn:hover:not(:disabled) {
-                transform: translateY(-1px);
-            }
-
-            .btn:disabled {
-                opacity: 0.55;
-                cursor: not-allowed;
-            }
-
-            .btn--ghost {
-                background: transparent;
-                border-color: var(--line);
-                color: var(--text);
-            }
-
-            .btn--primary {
-                background: var(--accent);
-                color: #06283d;
-            }
-
-            .notice {
-                min-height: 20px;
-                margin: 16px 0 0;
-                font-size: 13px;
-                color: var(--muted);
-            }
-
-            .notice--ok {
-                color: var(--ok);
-            }
-
-            .notice--error {
-                color: var(--danger);
-            }
-
-            .footnote {
-                margin: 12px 0 0;
-                color: var(--muted);
-                font-size: 12px;
-                line-height: 1.5;
+            .backdrop { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+            .blob { position: absolute; width: 520px; height: 520px; border-radius: 50%; filter: blur(70px); opacity: 0.5; }
+            .blob-1 { background: #b7e4dc; top: -220px; left: -160px; }
+            .blob-2 { background: #cfe3f7; bottom: -260px; right: -180px; }
+            .wrap { position: relative; z-index: 1; width: min(980px, calc(100% - 32px)); margin: 32px auto 48px; display: flex; flex-direction: column; gap: 18px; }
+            .head { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+            .brand { display: flex; align-items: center; gap: 14px; }
+            .logo { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, #0f766e, #14b8a6); box-shadow: 0 12px 26px -12px rgba(15, 118, 110, 0.7); }
+            .brand h1 { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
+            .brand p { margin: 2px 0 0; color: var(--muted); font-size: 0.9rem; }
+            .pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
+            .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+            .pill-neutral { background: #fff; color: var(--muted); border-color: var(--line); }
+            .pill-ok { background: var(--ok-soft); color: var(--ok); border-color: #bfe8d2; }
+            .pill-warn { background: var(--warn-soft); color: var(--warn); border-color: #f6dfa6; }
+            .pill-off { background: var(--danger-soft); color: var(--danger); border-color: #f6c9c4; }
+            .card { background: var(--surface); border: 1px solid rgba(219, 231, 230, 0.9); border-radius: var(--radius); box-shadow: var(--shadow); padding: 26px; }
+            .card h2 { margin: 0 0 6px; font-size: 1.2rem; letter-spacing: -0.01em; }
+            .card p { margin: 0; }
+            .hidden { display: none !important; }
+            .muted { color: var(--muted); }
+            .small { font-size: 0.84rem; }
+            .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+            .card-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; margin-bottom: 14px; flex-wrap: wrap; }
+            .card-head p { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+            .status-grid { display: grid; grid-template-columns: 1fr minmax(180px, 260px); gap: 24px; align-items: start; }
+            .info-list { display: grid; gap: 10px; }
+            .info-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 0.92rem; }
+            .info-row:last-child { border-bottom: 0; }
+            .info-row span { color: var(--muted); }
+            .info-row strong { color: var(--text); font-weight: 600; text-align: right; }
+            .qr-stage { position: relative; min-height: 220px; border: 1px dashed #bfe4de; border-radius: 16px; background: #f8fbfb; display: grid; place-items: center; padding: 16px; overflow: hidden; }
+            .qr-img { width: 100%; max-width: 220px; height: auto; border-radius: 10px; background: #fff; display: block; }
+            .qr-idle { text-align: center; color: var(--muted); display: grid; justify-items: center; gap: 6px; padding: 12px; }
+            .qr-idle svg { opacity: 0.5; }
+            .qr-idle p { font-weight: 600; color: var(--text); margin: 0; }
+            .qr-idle span { font-size: 0.82rem; max-width: 190px; }
+            .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+            .btn { appearance: none; border: 1px solid transparent; border-radius: 12px; padding: 11px 18px; font: inherit; font-weight: 600; font-size: 0.92rem; cursor: pointer; transition: transform 0.06s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease; white-space: nowrap; }
+            .btn:active { transform: translateY(1px); }
+            .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+            .btn-primary { background: var(--brand); color: #fff; box-shadow: 0 10px 22px -12px rgba(15, 118, 110, 0.85); }
+            .btn-primary:hover:not(:disabled) { background: var(--brand-dark); }
+            .btn-secondary { background: var(--brand-soft); color: var(--brand-dark); border-color: #bfe4de; }
+            .btn-secondary:hover:not(:disabled) { background: #d3ece8; }
+            .alert { border-radius: 12px; padding: 12px 14px; font-size: 0.9rem; margin-bottom: 16px; border: 1px solid; }
+            .alert-error { background: var(--danger-soft); border-color: #f6c9c4; color: var(--danger); }
+            .alert-info { background: var(--brand-soft); border-color: #bfe4de; color: var(--brand-dark); }
+            .alert-warn { background: var(--warn-soft); border-color: #f6dfa6; color: var(--warn); }
+            .history-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+            .history-item { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fbfdfd; }
+            .history-item-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+            .history-phone { font-weight: 600; overflow-wrap: anywhere; color: var(--text); }
+            .history-time { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+            .history-message { margin: 0; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; color: #294146; }
+            .history-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+            .history-type { font-size: 0.73rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+            .history-status { font-size: 0.72rem; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: #fff; }
+            .history-status-ok { color: var(--ok); background: var(--ok-soft); border-color: #bfe8d2; }
+            .history-status-info { color: var(--brand-dark); background: var(--brand-soft); border-color: #bfe4de; }
+            .history-status-warn { color: var(--warn); background: var(--warn-soft); border-color: #f6dfa6; }
+            .history-status-error { color: var(--danger); background: var(--danger-soft); border-color: #f6c9c4; }
+            .dir-badge { font-size: 0.72rem; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+            .dir-in { color: #155e75; background: #e0f2fe; }
+            .dir-out { color: #9a3412; background: #ffedd5; }
+            .history-empty { margin: 12px 0 0; padding: 12px 0; color: var(--muted); font-size: 0.9rem; }
+            .history-meta { margin-top: 10px; }
+            .foot { display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 0 6px; }
+            @media (max-width: 720px) {
+                .wrap { margin-top: 20px; width: calc(100% - 24px); }
+                .card { padding: 20px; }
+                .status-grid { grid-template-columns: 1fr; }
+                .qr-stage { max-width: 280px; margin: 0 auto; width: 100%; }
+                .actions, .actions .btn { width: 100%; }
             }
         </style>
     </head>
     <body>
-        <main class="shell">
-            <section class="card">
-                <header class="head">
+        <div class="backdrop" aria-hidden="true">
+            <span class="blob blob-1"></span>
+            <span class="blob blob-2"></span>
+        </div>
+
+        <main class="wrap">
+            <header class="head">
+                <div class="brand">
+                    <div class="logo" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="24" height="24">
+                            <path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.5-5.7c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.5.1l-.7.9c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.1-.2 0-.4.1-.5l.5-.6c.1-.1.1-.3.1-.4l-.7-1.6c-.1-.3-.3-.3-.5-.3h-.5c-.2 0-.5.1-.7.3-.7.7-.9 1.6-.7 2.5.3 1.3 1.2 2.8 2.6 4 1.7 1.5 3.4 2.1 4.6 2.2.9.1 1.8-.4 2.2-1.1.2-.4.2-.8.1-.9l-1.4-.5Z"/>
+                        </svg>
+                    </div>
                     <div>
-                        <p class="eyebrow">WhatsApp Gateway</p>
-                        <h1>Reconnect Service</h1>
-                        <p class="sub">Pantau koneksi WhatsApp dan restart gateway bila diperlukan.</p>
+                        <h1>WhatsApp Gateway</h1>
+                        <p>Session <span id="instanceKey" class="mono"><%= key %></span></p>
                     </div>
-                    <span id="statusBadge" class="badge badge--loading">Memeriksa…</span>
-                </header>
+                </div>
+                <div id="statusPill" class="pill pill-neutral">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span id="statusPillText">Memuat...</span>
+                </div>
+            </header>
 
-                <div class="grid">
-                    <div class="panel">
-                        <p class="panel-title">Informasi instance</p>
-                        <div class="row"><span>Instance key</span><code id="instanceKey"><%= key %></code></div>
-                        <div class="row"><span>Koneksi</span><strong id="statusText">–</strong></div>
-                        <div class="row"><span>QR retry</span><strong id="retryText">–</strong></div>
-                        <div class="row"><span>Terakhir dicek</span><strong id="checkedText">–</strong></div>
+            <section class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>Status Koneksi</h2>
+                        <p>Pantau koneksi WhatsApp, QR pairing, dan restart gateway bila diperlukan.</p>
+                    </div>
+                    <span id="checkedText" class="small muted">-</span>
+                </div>
+
+                <div id="alertBox" class="alert alert-info hidden" role="alert"></div>
+
+                <div class="status-grid">
+                    <div class="info-list">
+                        <div class="info-row"><span>Instance key</span><strong id="infoKey" class="mono"><%= key %></strong></div>
+                        <div class="info-row"><span>Status</span><strong id="infoStatus">-</strong></div>
+                        <div class="info-row"><span>QR retry</span><strong id="infoRetry">-</strong></div>
+                        <div class="info-row"><span>Terakhir dicek</span><strong id="infoChecked">-</strong></div>
                     </div>
 
-                    <div id="qrPanel" class="panel" hidden>
-                        <p class="panel-title">QR Pairing</p>
-                        <img id="qrImage" alt="QR code WhatsApp" />
-                        <p class="hint">Scan lewat WhatsApp → Perangkat Tertaut.</p>
+                    <div id="qrWrap" class="qr-stage">
+                        <div id="qrIdle" class="qr-idle">
+                            <svg viewBox="0 0 24 24" width="38" height="38" aria-hidden="true">
+                                <path fill="currentColor" d="M3 3h8v8H3V3Zm2 2v4h4V5H5Zm8-2h8v8h-8V3Zm2 2v4h4V5h-4ZM3 13h8v8H3v-8Zm2 2v4h4v-4H5Zm8-2h3v3h-3v-3Zm5 0h3v3h-3v-3Zm-5 5h3v3h-3v-3Zm5 0h3v3h-3v-3Z"/>
+                            </svg>
+                            <p>QR belum tersedia</p>
+                            <span>QR akan muncul saat gateway membutuhkan pairing.</span>
+                        </div>
+                        <img id="qrImage" class="qr-img hidden" alt="QR code WhatsApp" />
                     </div>
                 </div>
 
                 <div class="actions">
-                    <button id="refreshBtn" class="btn btn--ghost" type="button">Cek status</button>
-                    <button id="restartBtn" class="btn btn--primary" type="button">Restart &amp; reconnect</button>
+                    <button id="refreshBtn" class="btn btn-secondary" type="button">Cek status</button>
+                    <button id="restartBtn" class="btn btn-primary" type="button">Restart &amp; reconnect</button>
                 </div>
-
-                <p id="notice" class="notice" role="status" aria-live="polite"></p>
-                <p class="footnote">
-                    Tombol restart menghentikan proses saat ini. Service akan otomatis hidup kembali jika dijalankan
-                    melalui process manager (pm2 / Docker / systemd). Jika dijalankan dengan <code>npm start</code> biasa,
-                    service harus di-start ulang manual.
+                <p class="hint" style="margin-top:12px; color: var(--muted); font-size: 0.82rem;">
+                    Tombol restart menghentikan proses saat ini. Service akan otomatis hidup kembali jika dijalankan melalui process manager (pm2 / Docker / systemd).
                 </p>
             </section>
+
+            <section class="card history-card">
+                <div class="card-head">
+                    <div>
+                        <h2>Riwayat Pesan</h2>
+                        <p>Pesan masuk dan keluar pada sesi proses ini.</p>
+                    </div>
+                    <span id="historyCount" class="small muted">0 pesan</span>
+                </div>
+                <ul id="historyList" class="history-list"></ul>
+                <p id="historyEmpty" class="history-empty">Belum ada riwayat pesan.</p>
+                <p class="history-meta small muted">Status: pending, terkirim, sampai, terbaca. Riwayat disimpan di memori (maks. 200 pesan, hilang saat restart).</p>
+            </section>
+
+            <footer class="foot">
+                <span class="muted small">WhatsApp API Gateway</span>
+                <span id="serverClock" class="muted small"></span>
+            </footer>
         </main>
 
         <script>
             const KEY = <%- JSON.stringify(key) %>
             const TOKEN = <%- JSON.stringify(token) %>
             const PROTECTED = <%- JSON.stringify(Boolean(protected)) %>
+            const POLL_MS = 15000
+            let polling = null
 
             const els = {
-                badge: document.getElementById('statusBadge'),
-                key: document.getElementById('instanceKey'),
-                status: document.getElementById('statusText'),
-                retry: document.getElementById('retryText'),
-                checked: document.getElementById('checkedText'),
-                qrPanel: document.getElementById('qrPanel'),
+                pill: document.getElementById('statusPill'),
+                pillText: document.getElementById('statusPillText'),
+                instanceKey: document.getElementById('instanceKey'),
+                infoKey: document.getElementById('infoKey'),
+                infoStatus: document.getElementById('infoStatus'),
+                infoRetry: document.getElementById('infoRetry'),
+                infoChecked: document.getElementById('infoChecked'),
+                checkedText: document.getElementById('checkedText'),
+                alertBox: document.getElementById('alertBox'),
+                qrIdle: document.getElementById('qrIdle'),
                 qrImage: document.getElementById('qrImage'),
-                refresh: document.getElementById('refreshBtn'),
-                restart: document.getElementById('restartBtn'),
-                notice: document.getElementById('notice'),
+                refreshBtn: document.getElementById('refreshBtn'),
+                restartBtn: document.getElementById('restartBtn'),
+                historyList: document.getElementById('historyList'),
+                historyEmpty: document.getElementById('historyEmpty'),
+                historyCount: document.getElementById('historyCount'),
+                serverClock: document.getElementById('serverClock'),
             }
 
-            let restarting = false
-            let waitCount = 0
-
-            els.key.textContent = KEY
-
-            function queryString() {
-                const params = new URLSearchParams({ key: KEY })
-                if (PROTECTED && TOKEN) params.set('token', TOKEN)
-                return '?' + params.toString()
+            function showAlert(message, type) {
+                if (!message) {
+                    els.alertBox.className = 'alert hidden'
+                    els.alertBox.textContent = ''
+                    return
+                }
+                els.alertBox.className = 'alert alert-' + (type || 'info')
+                els.alertBox.textContent = message
             }
 
-            function setNotice(text, kind = '') {
-                els.notice.textContent = text
-                els.notice.className = 'notice' + (kind ? ' notice--' + kind : '')
-            }
-
-            function setBadge(text, kind) {
-                els.badge.textContent = text
-                els.badge.className = 'badge badge--' + kind
+            function setPill(text, tone) {
+                els.pill.className = 'pill pill-' + tone
+                els.pillText.textContent = text
             }
 
             function formatTime(value) {
-                if (!value) return '–'
+                if (!value) return '-'
                 const date = new Date(value)
-                return Number.isNaN(date.getTime()) ? '–' : date.toLocaleString('id-ID')
+                return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString('id-ID')
+            }
+
+            function escapeHtml(value) {
+                return String(value ?? '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;')
+            }
+
+            function statusClass(status) {
+                const s = String(status || '').toLowerCase()
+                if (s === 'terbaca' || s === 'sampai') return 'history-status history-status-ok'
+                if (s === 'terkirim' || s === 'masuk') return 'history-status history-status-info'
+                if (s === 'pending') return 'history-status history-status-warn'
+                if (s === 'gagal') return 'history-status history-status-error'
+                return 'history-status'
+            }
+
+            function renderHistory(items) {
+                const rows = Array.isArray(items) ? items : []
+                els.historyCount.textContent = rows.length + ' pesan'
+                if (!rows.length) {
+                    els.historyList.innerHTML = ''
+                    els.historyEmpty.classList.remove('hidden')
+                    return
+                }
+                els.historyEmpty.classList.add('hidden')
+                els.historyList.innerHTML = rows.map((item) => {
+                    const dir = item.direction === 'in' ? 'Masuk' : 'Keluar'
+                    const dirClass = item.direction === 'in' ? 'dir-badge dir-in' : 'dir-badge dir-out'
+                    const phone = escapeHtml(item.phone || item.jid || '-')
+                    const type = escapeHtml(item.type || 'text')
+                    const text = escapeHtml(item.text || '')
+                    const status = escapeHtml(item.status || '-')
+                    return (
+                        '<li class="history-item">' +
+                            '<div class="history-item-head">' +
+                                '<span class="history-phone">' + phone + '</span>' +
+                                '<span class="history-time">' + escapeHtml(formatTime(item.ts)) + '</span>' +
+                            '</div>' +
+                            '<p class="history-message">' + (text || '<span class="muted">(tanpa teks)</span>') + '</p>' +
+                            '<div class="history-badges">' +
+                                '<span class="' + dirClass + '">' + dir + '</span>' +
+                                '<span class="history-type">' + type + '</span>' +
+                                '<span class="' + statusClass(item.status) + '">' + status + '</span>' +
+                            '</div>' +
+                        '</li>'
+                    )
+                }).join('')
             }
 
             function renderStatus(data) {
@@ -326,117 +299,138 @@
                 const available = Boolean(data.available)
 
                 if (online) {
-                    setBadge('Online', 'ok')
-                    els.status.textContent = 'Terhubung'
+                    setPill('Online', 'ok')
+                    els.infoStatus.textContent = 'Terhubung'
                 } else if (available) {
-                    setBadge('Menunggu pairing', 'warn')
-                    els.status.textContent = 'Putus / belum scan QR'
+                    setPill('Perlu scan QR', 'warn')
+                    els.infoStatus.textContent = 'Menunggu pairing / QR'
                 } else {
-                    setBadge('Instance tidak ada', 'danger')
-                    els.status.textContent = 'Tidak ditemukan'
+                    setPill('Instance tidak ada', 'off')
+                    els.infoStatus.textContent = 'Tidak ditemukan'
                 }
 
-                els.retry.textContent = data.qrRetry ?? 0
-                els.checked.textContent = formatTime(data.serverTime)
+                els.infoRetry.textContent = data.qrRetry ?? 0
+                const checked = formatTime(data.serverTime)
+                els.infoChecked.textContent = checked
+                els.checkedText.textContent = checked ? 'Dicek: ' + checked : '-'
+                els.serverClock.textContent = data.serverTime ? 'Server: ' + checked : ''
 
                 if (!online && data.hasQr && data.qr) {
-                    els.qrPanel.hidden = false
+                    els.qrIdle.classList.add('hidden')
+                    els.qrImage.classList.remove('hidden')
                     els.qrImage.src = data.qr
                 } else {
-                    els.qrPanel.hidden = true
+                    els.qrImage.classList.add('hidden')
                     els.qrImage.removeAttribute('src')
+                    els.qrIdle.classList.remove('hidden')
                 }
+
+                renderHistory(data.history)
+            }
+
+            function buildUrl(path) {
+                const url = new URL(path, window.location.origin)
+                url.searchParams.set('key', KEY)
+                if (PROTECTED && TOKEN) url.searchParams.set('token', TOKEN)
+                return url.toString()
             }
 
             async function fetchStatus() {
-                const response = await fetch('/auth/status' + queryString(), { cache: 'no-store' })
+                const response = await fetch(buildUrl('/auth/status'), { cache: 'no-store' })
+                if (!response.ok) throw new Error('Status request gagal: HTTP ' + response.status)
                 const data = await response.json()
-                if (!response.ok || data.error) {
-                    throw new Error(data.message || 'Gagal mengambil status')
-                }
+                if (data.error) throw new Error(data.message || 'Gagal memuat status')
+                renderStatus(data)
                 return data
             }
 
-            async function loadStatus({ silent = false } = {}) {
-                if (restarting) return
-                if (!silent) setNotice('Memeriksa status…')
+            function startPolling(ms) {
+                stopPolling()
+                polling = setInterval(() => {
+                    fetchStatus().catch((error) => {
+                        showAlert(error.message + ' (mencoba lagi...)', 'warn')
+                    })
+                }, ms)
+            }
 
-                try {
-                    const data = await fetchStatus()
-                    renderStatus(data)
-                    setNotice('Status diperbarui ' + formatTime(data.serverTime), 'ok')
-                } catch (error) {
-                    setBadge('Service tidak merespons', 'danger')
-                    setNotice(error.message || 'Service tidak merespons.', 'error')
+            function stopPolling() {
+                if (polling) {
+                    clearInterval(polling)
+                    polling = null
                 }
             }
 
-            function resetRestartButton() {
-                restarting = false
-                waitCount = 0
-                els.restart.disabled = false
-                els.restart.textContent = 'Restart & reconnect'
+            async function handleRefresh() {
+                els.refreshBtn.disabled = true
+                try {
+                    showAlert('', 'info')
+                    await fetchStatus()
+                } catch (error) {
+                    showAlert(error.message, 'error')
+                } finally {
+                    els.refreshBtn.disabled = false
+                }
             }
 
-            async function waitForService() {
-                if (!restarting) return
+            async function handleRestart() {
+                const confirmed = window.confirm(
+                    'Restart gateway sekarang? Proses akan berhenti lalu service manager akan menyalakannya kembali.'
+                )
+                if (!confirmed) return
 
-                if (waitCount >= 30) {
-                    setNotice('Service belum kembali setelah ~2 menit. Cek process manager atau log aplikasi.', 'error')
-                    resetRestartButton()
+                els.restartBtn.disabled = true
+                setPill('Restarting', 'warn')
+                els.infoStatus.textContent = 'Sedang restart...'
+                showAlert('Restart diminta. Menunggu gateway hidup kembali...', 'warn')
+
+                try {
+                    const response = await fetch(buildUrl('/auth/reconnect'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ key: KEY }),
+                    })
+                    const data = await response.json().catch(() => ({}))
+                    if (!response.ok || data.error) {
+                        throw new Error(data.message || 'Restart request gagal: HTTP ' + response.status)
+                    }
+                    showAlert(data.message || 'Restart diminta. Menunggu gateway kembali...', 'warn')
+                } catch (error) {
+                    showAlert(error.message, 'error')
+                    els.restartBtn.disabled = false
                     return
                 }
 
-                waitCount += 1
+                stopPolling()
+                startPolling(4000)
 
-                try {
-                    const data = await fetchStatus()
-                    renderStatus(data)
-
-                    if (data.online) {
-                        setNotice('Service kembali dan WhatsApp sudah terhubung.', 'ok')
-                        resetRestartButton()
-                        return
+                setTimeout(async () => {
+                    stopPolling()
+                    startPolling(POLL_MS)
+                    try {
+                        await fetchStatus()
+                        showAlert('Gateway kembali. Periksa QR di atas jika pairing diperlukan.', 'info')
+                    } catch (_) {
+                        /* polling will keep trying */
+                    } finally {
+                        els.restartBtn.disabled = false
                     }
-
-                    if (data.hasQr) {
-                        setNotice('Service kembali. Silakan scan QR yang ditampilkan.', 'ok')
-                        resetRestartButton()
-                        return
-                    }
-
-                    setNotice('Service sudah merespons, koneksi WhatsApp masih dipulihkan…')
-                } catch (_) {
-                    // Saat proses berhenti, fetch gagal. Polling tetap dilanjutkan.
-                }
-
-                setTimeout(waitForService, 4000)
+                }, 45000)
             }
 
-            async function restartService() {
-                if (!window.confirm('Restart service WhatsApp Gateway sekarang?')) return
+            els.refreshBtn.addEventListener('click', handleRefresh)
+            els.restartBtn.addEventListener('click', handleRestart)
 
-                restarting = true
-                waitCount = 0
-                els.restart.disabled = true
-                els.restart.textContent = 'Me-restart…'
-                setNotice('Perintah restart dikirim. Menunggu service kembali…')
+            fetchStatus()
+                .then(() => {
+                    showAlert('', 'info')
+                })
+                .catch((error) => {
+                    setPill('Gagal memuat', 'off')
+                    els.infoStatus.textContent = 'Gagal memuat status'
+                    showAlert(error.message, 'error')
+                })
 
-                try {
-                    const response = await fetch('/auth/reconnect' + queryString(), { method: 'POST' })
-                    if (!response.ok) throw new Error('Gagal mengirim perintah restart')
-                } catch (error) {
-                    // Koneksi bisa terputus saat process.exit(), ini normal.
-                }
-
-                setTimeout(waitForService, 2000)
-            }
-
-            els.refresh.addEventListener('click', () => loadStatus())
-            els.restart.addEventListener('click', restartService)
-
-            loadStatus()
-            setInterval(() => loadStatus({ silent: true }), 15000)
+            startPolling(POLL_MS)
         </script>
     </body>
 </html>

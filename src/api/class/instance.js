@@ -3,6 +3,7 @@ const QRCode = require('qrcode')
 const pino = require('pino')
 const {
     default: makeWASocket,
+    Browsers,
     DisconnectReason,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
@@ -31,6 +32,25 @@ const VERSION_TTL_MS = 30 * 60 * 1000
 const FALLBACK_VERSION = [2, 3000, 1043857760]
 let versionCache = { at: 0, version: null, source: null }
 let versionPromise = null
+
+function envNumber(value, fallback) {
+    const num = Number(value)
+    return Number.isFinite(num) ? num : fallback
+}
+
+// Keep-alive / zona modem (mengikuti pola index.js yang ideal)
+const KEEP_ALIVE_INTERVAL_MS = Math.max(
+    5000,
+    envNumber(process.env.KEEP_ALIVE_INTERVAL_MS, 20000)
+)
+const CONNECT_TIMEOUT_MS = Math.max(
+    10000,
+    envNumber(process.env.CONNECT_TIMEOUT_MS, 60000)
+)
+const HEAL_STALE_MS = Math.max(
+    0,
+    envNumber(process.env.HEAL_STALE_MS, 180000)
+)
 
 function isUsableVersion(version) {
     return (
@@ -107,11 +127,12 @@ async function resolveVersion() {
 }
 class WhatsAppInstance {
     socketConfig = {
-        defaultQueryTimeoutMs: undefined,
         printQRInTerminal: false,
         logger: pino({
             level: config.log.level,
         }),
+        keepAliveIntervalMs: KEEP_ALIVE_INTERVAL_MS,
+        connectTimeoutMs: Math.min(CONNECT_TIMEOUT_MS, 60000),
     }
     key = 'wa-187-gw'
     authState
@@ -120,6 +141,14 @@ class WhatsAppInstance {
     xConnState = true
     nTryReCon = 0
     reconnecting = false
+    generations = 0
+    starting = false
+    stopping = false
+    reconnectAttempts = 0
+    reconnectTimer = null
+    connectTimeoutTimer = null
+    healIntervalTimer = null
+    lastSeenAt = Date.now()
     ID_rsdPS = '6281904000707@s.whatsapp.net'
     ID_rsdPS_lid = '169874680737794@lid'
     ID_rsdGw = '6289510778377@s.whatsapp.net'
@@ -152,6 +181,7 @@ class WhatsAppInstance {
         messages: [],
         qrRetry: 0,
         customWebhook: '',
+        messageHistory: [],
     }
 
     axiosInstance = axios.create({
@@ -181,35 +211,205 @@ class WhatsAppInstance {
         }, 88)
     }
 
-    async init() {
-        // this.collection = mongoClient.db('whatsapp-api').collection(this.key)
-        // const { state, saveCreds } = await useMongoDBAuthState(this.collection)
-        const { state, saveCreds } = await useMultiFileAuthState(
-            path.join(__dirname, '../../../session/', this.key)
-        )
-        this.authState = { state: state, saveCreds: saveCreds }
-        this.socketConfig.auth = this.authState.state
-        this.socketConfig.browser = Object.values(config.browser)
-
-        this.socketConfig.version = await resolveVersion()
-        // ⬇️ makeWASocket dipanggil PALING TERAKHIR, setelah semua config lengkap
-        this.instance.sock = makeWASocket(this.socketConfig)
-
-        this.setHandler()
-        console.log(`Init WhatsAppInstance ☑️`)
-        if (!this.msgQueue) this.msgQueue = new MsgQueue(this)
-        await amQsend(`⚡️ WaGw: Init WhatsAppInstance ☑️`)
-        return this
+    getSessionDir() {
+        return path.join(__dirname, '../../../session/', this.key)
     }
 
-    setHandler() {
+    clearTimers() {
+        clearTimeout(this.reconnectTimer)
+        clearTimeout(this.connectTimeoutTimer)
+        clearInterval(this.healIntervalTimer)
+        this.reconnectTimer = null
+        this.connectTimeoutTimer = null
+        this.healIntervalTimer = null
+    }
+
+    destroySocket() {
+        const sock = this.instance?.sock
+        this.instance.sock = null
+        this.generations += 1 // semua event dari socket lama diabaikan
+        this.clearTimers()
+        if (this.instance.qrTimer) {
+            clearInterval(this.instance.qrTimer)
+            this.instance.qrTimer = null
+        }
+        this.instance.qr = ''
+        this.lastSeenAt = Date.now()
+        try {
+            sock?.end?.(undefined)
+        } catch {
+            /* abaikan */
+        }
+        try {
+            sock?.ws?.close?.()
+        } catch {
+            /* abaikan */
+        }
+        try {
+            sock?.ev?.removeAllListeners?.()
+        } catch {
+            /* abaikan */
+        }
+        try {
+            sock?.ws?.removeAllListeners?.()
+        } catch {
+            /* abaikan */
+        }
+        return sock
+    }
+
+    armConnectTimeout(gen) {
+        clearTimeout(this.connectTimeoutTimer)
+        this.connectTimeoutTimer = setTimeout(() => {
+            if (gen !== this.generations || !this.instance.sock) return
+            this.scheduleHeal(
+                `tidak terhubung dalam ${Math.round(CONNECT_TIMEOUT_MS / 1000)}s`
+            )
+        }, CONNECT_TIMEOUT_MS)
+    }
+
+    armWatchers(gen) {
+        this.armConnectTimeout(gen)
+
+        clearInterval(this.healIntervalTimer)
+        this.healIntervalTimer = null
+        if (HEAL_STALE_MS > 0) {
+            const tick = Math.max(
+                10000,
+                Math.floor(Math.min(HEAL_STALE_MS / 2, 60000))
+            )
+            this.healIntervalTimer = setInterval(() => {
+                if (gen !== this.generations || !this.instance.sock) return
+                if (this.stopping) return
+                if (Date.now() - this.lastSeenAt > HEAL_STALE_MS) {
+                    this.scheduleHeal(
+                        `koneksi tidak aktif > ${Math.round(
+                            HEAL_STALE_MS / 1000
+                        )}s`
+                    )
+                }
+            }, tick)
+        }
+    }
+
+    scheduleHeal(reason, immediate = false) {
+        if (this.stopping) return
+        this.destroySocket()
+        this.instance.online = false
+        this.reconnecting = true
+        this.reconnectAttempts += 1
+
+        const delay = immediate
+            ? 1500
+            : Math.min(
+                  15000,
+                  1000 * Math.pow(2, Math.min(4, this.reconnectAttempts - 1))
+              )
+        console.log(
+            `[heal] ${reason}. Reconnect dalam ${(
+                delay / 1000
+            ).toFixed(1)}s (percobaan ${this.reconnectAttempts})...`
+        )
+
+        clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null
+            this.init()
+                .then(() => {
+                    if (global.WhatsAppInstances)
+                        global.WhatsAppInstances[this.key] = this
+                })
+                .catch((error) => {
+                    // init() sudah menjadwalkan heal ulang pada kegagalan start
+                    logger.error('Gagal reconnect otomatis')
+                    logger.error(error)
+                })
+        }, delay)
+    }
+
+    async init() {
+        if (this.stopping) return this
+        if (this.starting) return this
+        if (this.instance.sock) return this
+
+        this.starting = true
+        const gen = ++this.generations
+
+        try {
+            fs.mkdirSync(this.getSessionDir(), { recursive: true })
+            const { state, saveCreds } = await useMultiFileAuthState(
+                this.getSessionDir()
+            )
+            if (gen !== this.generations) return this
+
+            this.authState = { state: state, saveCreds: saveCreds }
+            const version = await resolveVersion()
+            if (gen !== this.generations) return this
+
+            // ⬇️ makeWASocket dipanggil PALING TERAKHIR, setelah semua config lengkap
+            const sock = makeWASocket({
+                ...this.socketConfig,
+                auth: state,
+                version,
+                browser: Browsers.ubuntu('Chrome'),
+                syncFullHistory: false,
+                markOnlineOnConnect: false,
+                // Abaikan stanza WA Status/newsletter sebelum didekripsi
+                shouldIgnoreJid: (jid) =>
+                    String(jid || '').includes('status@broadcast') ||
+                    String(jid || '').endsWith('@newsletter'),
+            })
+
+            this.instance.sock = sock
+            this.instance.qrRetry = 0
+            this.lastSeenAt = Date.now()
+            this.setHandler(sock, gen)
+            this.armWatchers(gen)
+
+            console.log(`Init WhatsAppInstance ☑️`)
+            if (!this.msgQueue) this.msgQueue = new MsgQueue(this)
+            await amQsend(`⚡️ WaGw: Init WhatsAppInstance ☑️`)
+            return this
+        } catch (error) {
+            logger.error('Gagal init WhatsAppInstance')
+            logger.error(error)
+            if (gen === this.generations) {
+                this.scheduleHeal('gagal start/init')
+            }
+            throw error
+        } finally {
+            this.starting = false
+        }
+    }
+
+    setHandler(sock = this.instance.sock, gen = this.generations) {
         logger.info('Info: setHandler...')
-        const sock = this.instance.sock
+        if (!sock) return
+
+        // helper binding: semua event dari socket lama diabaikan
+        const bind = (emitter, event, handler) => {
+            emitter?.on(event, (...args) => {
+                if (gen !== this.generations) return
+                this.lastSeenAt = Date.now()
+                return handler(...args)
+            })
+        }
+
+        try {
+            sock?.ws?.on?.('message', () => {
+                if (gen === this.generations) this.lastSeenAt = Date.now()
+            })
+        } catch (e) {
+            logger.warn('Tidak bisa memasang watcher ws.message')
+        }
+
         // on credentials update save state
-        sock?.ev.on('creds.update', this.authState.saveCreds)
+        bind(sock?.ev, 'creds.update', () => {
+            this.authState?.saveCreds?.().catch(() => {})
+        })
 
         // on socket closed, opened, connecting
-        sock?.ev.on('connection.update', async (update) => {
+        bind(sock?.ev, 'connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update
 
             console.log(
@@ -222,9 +422,7 @@ class WhatsAppInstance {
                 {
                     messageType: `conn.status`,
                     message: {
-                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${
-                            this.cnt01
-                        }|| ${JSON.stringify(
+                        conversation: `${new Date().toLocaleString()} ::connection:${connection} #${this.cnt01}|| ${JSON.stringify(
                             lastDisconnect?.error?.output?.payload
                         )}`,
                     },
@@ -236,106 +434,88 @@ class WhatsAppInstance {
 
             if (connection === 'close') {
                 this.instance.online = false
-                console.log(
-                    'connection closed::',
-                    lastDisconnect?.error?.output
-                )
-                logger.info(`STATE: Connection closed #${this.cnt01}`)
-                logger.info(lastDisconnect?.error?.output)
-                const payloadMessage = String(
-                    lastDisconnect?.error?.output?.payload?.message ?? ''
-                )
-                if (payloadMessage.includes('restart required')) {
-                    logger.info('STATE: Connection restart required')
-                    logger.info(lastDisconnect?.error?.output)
-                    process.exit(-1)
+                if (this.instance.qrTimer) {
+                    clearInterval(this.instance.qrTimer)
+                    this.instance.qrTimer = null
                 }
-                if (
-                    lastDisconnect?.error?.output?.statusCode !==
-                    DisconnectReason.loggedOut
-                ) {
-                    // reconnect if not logged out
-                    if (this.reconnecting) return
-                    this.reconnecting = true
-                    this.cnt01++
-                    let mx = `⚡️⛑WaGw disconnected #${
-                        this.cnt01
-                    }\n${JSON.stringify(
-                        lastDisconnect?.error?.output?.payload
-                    )}`
-                    await amQsend(mx)
-                    if (this.cnt01 === 2) {
-                        this.xConnState = false
-                        tm_notif1(mx, this.ID_rsdGw)
-                    }
-                    if (/Method Not Allowed/is.test(mx) && this.cnt01 > 2) {
-                        await sleep(600_000)
-                    }
-                    if (
-                        /restart required|stream errored|440/is.test(mx) ||
-                        this.cnt01 > 19
-                    ) {
-                        await sleep(15_000)
-                        process.exit(-1)
-                    }
-                    await sleep(33_000)
-                    setTimeout(async () => {
-                        try {
-                            await this.init()
-                        } catch (error) {
-                            logger.error('Gagal reconnect otomatis')
-                            logger.error(error)
-                        } finally {
-                            this.reconnecting = false
-                        }
-                    }, 651)
-                } else {
+                this.instance.qr = ''
+
+                const statusCode = lastDisconnect?.error?.output?.statusCode
+                const reason = String(
+                    lastDisconnect?.error?.output?.payload?.message ||
+                        lastDisconnect?.error?.message ||
+                        ''
+                )
+                const loggedOut = statusCode === DisconnectReason.loggedOut
+                const restartRequired =
+                    statusCode === DisconnectReason.restartRequired ||
+                    /restart required/i.test(reason)
+
+                console.log(
+                    `[wa] Koneksi tertutup. code=${statusCode ?? '-'} alasan="${reason}"`
+                )
+
+                if (this.stopping) return
+
+                if (loggedOut) {
                     logger.info('STATE: Connection loggedOut')
                     logger.info(lastDisconnect?.error?.output)
-                    let mx = `🔴 WaGw loggedOut\n${JSON.stringify(
-                        lastDisconnect?.error?.output?.payload
-                    )}`
-                    // await amQsend(`🔴${mx}`)
-                    // if (this.nTryReCon < 5) {
-                    //     this.nTryReCon++
-                    //     await sleep(90_000 * this.nTryReCon)
-                    //     await this.init()
-                    // }
 
-                    fs.mkdirSync(
-                        path.join(__dirname, '../../../session/', this.key),
-                        { recursive: true }
-                    )
-                    fs.rmSync(
-                        path.join(__dirname, '../../../session/', this.key),
-                        { recursive: true, force: true }
-                    )
-                    // await fs.rm(path.join(__dirname, '../../../session/', this.key), { recursive: true, force: true }, (err) => {
-                    //     if (err) {
-                    //         logger.error(`Error removing session directory: ${err}`);
-                    //     } else {
-                    logger.info(`Session directory removed successfully.`)
-                    //     }
-                    // })
-                    this.reconnecting = true
+                    this.destroySocket()
                     try {
-                        await this.init()
-                    } catch (error) {
-                        logger.error('Gagal init ulang setelah loggedOut')
-                        logger.error(error)
-                    } finally {
-                        this.reconnecting = false
+                        fs.rmSync(this.getSessionDir(), {
+                            recursive: true,
+                            force: true,
+                        })
+                        logger.info('Session directory removed successfully.')
+                    } catch (err) {
+                        logger.error(
+                            'Error removing session directory: ' + err
+                        )
                     }
+                    this.instance.qrRetry = 0
+                    this.reconnecting = true
+                    this.scheduleHeal('logged out, session dihapus', true)
 
-                    // await this.collection.drop().then(() => {
-                    //     logger.info('STATE: Droped collection')
-                    //     logger.info(
-                    //         'STATE: Connection status is Droped & loggedOut'
-                    //     )
-                    //     tm_notif1(mx, this.ID_rsdGw)
-                    //     this.xConnState = false
-                    // })
+                    if (
+                        [
+                            'all',
+                            'connection',
+                            'connection.update',
+                            'connection:close',
+                        ].some((e) =>
+                            config.webhookAllowedEvents.includes(e)
+                        )
+                    )
+                        await this.SendWebhook(
+                            'connection',
+                            { connection: connection },
+                            this.key
+                        )
+                    return
                 }
+
+                this.cnt01++
+                const mx = `⚡️⛔WaGw disconnected #${this.cnt01}\n${JSON.stringify(
+                    lastDisconnect?.error?.output?.payload
+                )}`
+                await amQsend(mx)
+                if (this.cnt01 === 2) {
+                    this.xConnState = false
+                    tm_notif1(mx, this.ID_rsdGw)
+                }
+
+                if (restartRequired) {
+                    // restartRequired bukan error berat; jangan perpanjang backoff
+                    this.reconnectAttempts = Math.max(
+                        0,
+                        this.reconnectAttempts - 1
+                    )
+                }
+                this.scheduleHeal(
+                    `disconnect code=${statusCode ?? '-'}${restartRequired ? ' (restart required)' : ''}`,
+                    restartRequired
+                )
 
                 if (
                     [
@@ -350,9 +530,17 @@ class WhatsAppInstance {
                         { connection: connection },
                         this.key
                     )
-            } else if (connection === 'open') {
+                return
+            }
+
+            if (connection === 'open') {
                 this.reconnecting = false
+                this.reconnectAttempts = 0
                 this.nTryReCon = 0
+                this.cnt01 = 0
+                clearTimeout(this.connectTimeoutTimer)
+                this.connectTimeoutTimer = null
+
                 console.log('connection is now open')
                 if (config.mongoose.enabled) {
                     let alreadyThere = await Chat.findOne({
@@ -363,13 +551,17 @@ class WhatsAppInstance {
                         await saveChat.save()
                     }
                 }
+
+                const wasDisconnected = !this.xConnState
                 this.instance.online = true
                 this.instance.qr = ''
+                this.instance.qrRetry = 0
+                this.xConnState = true
                 if (this.instance.qrTimer) {
                     clearInterval(this.instance.qrTimer)
                     this.instance.qrTimer = null
                 }
-                this.cnt01 = 0
+
                 if (
                     [
                         'all',
@@ -384,87 +576,67 @@ class WhatsAppInstance {
                         this.key
                     )
                 await amQsend('🟢WaGw connection up')
-                // if (nStat < 0) tm_notif1('🟢WaGw connection up', this.ID_rsdGw)
-                if (!this.xConnState) {
-                    // connection up
-                    this.xConnState = true
+
+                if (wasDisconnected) {
                     console.log('🟢WAGw is now Online')
-                    // await amQsend('🟢WAGw is now Online', 'group')
                     tm_notif1('🟢WaGw connection up', this.ID_rsdGw)
-                    await amQsend('🟢WaGw restart app...')
-                    await sleep(1_579)
-                    process.exit(1)
-                    // restart service
-                    this.setHandler() // apakah ini aman?
                 }
+
                 await this.chkTheWA81('Assalamualaikum🙏🏻')
                 console.log('\n')
-
-                // test --------------------------------------------------------------------------------------------
-                if (this.testRead === true) {
-                    this.testRead = false
-                    // console.log('--> test blocking <---')
-                    // setTimeout(async () => {
-                    //     // let x = await sock.updateBlockStatus("628121549688@s.whatsapp.net", "block") // Block user
-                    //     let x = await sock.updateBlockStatus("628121549688@s.whatsapp.net", "unblock") // Unblock user
-                    //     console.log('--> test updateBlockStatus :::', x)
-                    // }, 888)
-                }
-            }
-
-            if (connection === 'undefined' && this.instance.online) {
-                await this.chkTheWA81('cek')
                 return
             }
 
             if (qr) {
-                console.log(`doing QR  @${connection}`)
+                console.log(`doing QR @${connection}`)
                 await amQsend('🔘WaGw requesting QRcode!')
-                QRCode.toDataURL(qr).then((url) => {
-                    this.instance.qr = url
-                    this.xConnState = false
-                    this.instance.qrRetry++
-                    if (this.instance.qrRetry >= config.instance.maxRetryQr) {
-                        // close WebSocket connection
-                        this.instance.sock.ws.close()
-                        // remove all events
-                        this.instance.sock.ev.removeAllListeners()
-                        this.instance.qr = ''
-                        logger.info('socket connection terminated')
-                    }
+                // selama QR masih aktif / user masih memindai, reset timeout heal
+                this.armConnectTimeout(gen)
 
-                    let countdown = 60
+                QRCode.toDataURL(qr)
+                    .then((url) => {
+                        if (gen !== this.generations) return
+                        this.instance.qr = url
+                        this.xConnState = false
+                        this.instance.qrRetry++
 
-                    this.instance.timercountdown = countdown
+                        if (
+                            Number(this.instance.qrRetry) >=
+                            Number(config.instance.maxRetryQr || 4)
+                        ) {
+                            this.scheduleHeal('batas retry QR tercapai', true)
+                            return
+                        }
 
-                    // Hapus timer sebelumnya jika ada
-                    if (this.instance.qrTimer) {
-                        clearInterval(this.instance.qrTimer)
-                    }
-
-                    this.instance.qrTimer = setInterval(() => {
-                        countdown--
-
+                        let countdown = 60
                         this.instance.timercountdown = countdown
 
-                        console.log(`QRcode timer: ${countdown} seconds`)
-
-                        if (countdown <= 0) {
+                        if (this.instance.qrTimer) {
                             clearInterval(this.instance.qrTimer)
-                            this.instance.qrTimer = null
-
-                            this.instance.qr = ''
-                            this.instance.timercountdown = 'QRcode expired'
-
-                            console.log('QRcode expired')
                         }
-                    }, 1000)
-                })
+
+                        this.instance.qrTimer = setInterval(() => {
+                            countdown--
+                            this.instance.timercountdown = countdown
+                            console.log(`QRcode timer: ${countdown} seconds`)
+
+                            if (countdown <= 0) {
+                                clearInterval(this.instance.qrTimer)
+                                this.instance.qrTimer = null
+                                this.instance.qr = ''
+                                this.instance.timercountdown = 'QRcode expired'
+                                console.log('QRcode expired')
+                            }
+                        }, 1000)
+                    })
+                    .catch((err) => {
+                        logger.error('Gagal render QR: ' + err?.message)
+                    })
             }
         })
 
         // on new mssage
-        sock?.ev.on('messages.upsert', async (m) => {
+        bind(sock?.ev, 'messages.upsert', async (m) => {
             // const _mx = m.messages[0]
             // if (_mx.key.remoteJid === "status@broadcast" || _mx.key.remoteJid.indexOf('@g.us') > 0) {
             //     return
@@ -554,7 +726,7 @@ class WhatsAppInstance {
                 } catch (e) {
                     xErr1 = `Err-conversation ${e}`
                     console.log(
-                        `🗒️ERROR-225 ↑↑↑ message.conversation error: ${e}\n`
+                        `📝 ERROR-225 message.conversation error: ${e}\n`
                     )
                     await amQsend(`⚡️WaGw ${xErr1}`)
                 }
@@ -562,6 +734,25 @@ class WhatsAppInstance {
                 webhookData['messageType'] = messageType
                 webhookData['msgContent'] = ''
                 const downloadDir = path.join(__dirname, '')
+
+                this.recordMessage({
+                    id: msg.key?.id,
+                    ts: msg.messageTimestamp
+                        ? new Date(
+                              Number(msg.messageTimestamp) * 1000
+                          ).toISOString()
+                        : new Date().toISOString(),
+                    direction: 'in',
+                    jid: clientId,
+                    type: messageType,
+                    text:
+                        mx ||
+                        msg.message?.conversation ||
+                        msg.message?.extendedTextMessage?.text ||
+                        messageType,
+                    status: 'masuk',
+                    statusCode: null,
+                })
                 try {
                     switch (messageType) {
                         case 'extendedTextMessage':
@@ -892,13 +1083,14 @@ class WhatsAppInstance {
             })
         })
 
-        sock?.ev.on('messages.update', async (messages) => {
+        bind(sock?.ev, 'messages.update', async (messages) => {
             var err = '',
                 rsps = -1,
                 nrc = 0
             messages.map(async (m) => {
                 try {
                     if (m.key.fromMe) {
+                        this.updateMessageStatus(m.key?.id, m.update?.status)
                         // ---watching wa81 activity---
                         if (m.key.remoteJid === this.ID_rsdPS) {
                             rsps = m.update.status ?? 0
@@ -944,13 +1136,13 @@ class WhatsAppInstance {
         })
 
         // sending presence
-        // sock?.ev.on('presence.update', async (json) => {
+        // bind(sock?.ev, 'presence.update', async (json) => {
         //     if (['all', 'presence', 'presence.update'].some((e) => config.webhookAllowedEvents.includes(e)))
         //         await this.SendWebhook('presence', json, this.key)
         // })
 
         // on receive all chats
-        sock?.ev.on('chats.set', async ({ chats }) => {
+        bind(sock?.ev, 'chats.set', async ({ chats }) => {
             this.instance.chats = []
             const recivedChats = chats.map((chat) => {
                 return { ...chat, messages: [] }
@@ -962,7 +1154,7 @@ class WhatsAppInstance {
         })
 
         // on recive new chat
-        sock?.ev.on('chats.upsert', async (newChat) => {
+        bind(sock?.ev, 'chats.upsert', async (newChat) => {
             await this.SendWebhook('chats.upsert', newChat, this.key)
             const chats = newChat.map((chat) => {
                 return { ...chat, messages: [] }
@@ -971,7 +1163,7 @@ class WhatsAppInstance {
         })
 
         // on chat change
-        sock?.ev.on('chats.update', async (changedChat) => {
+        bind(sock?.ev, 'chats.update', async (changedChat) => {
             // await this.SendWebhook('chats.update', changedChat, this.key)
             changedChat.map(async (chat) => {
                 let id = chat.id
@@ -1048,7 +1240,7 @@ class WhatsAppInstance {
         })
 
         // on chat delete
-        sock?.ev.on('chats.delete', async (deletedChats) => {
+        bind(sock?.ev, 'chats.delete', async (deletedChats) => {
             await this.SendWebhook('chats.delete', deletedChats, this.key)
             deletedChats.map((chat) => {
                 const index = this.instance.chats.findIndex(
@@ -1061,7 +1253,7 @@ class WhatsAppInstance {
             })
         })
 
-        sock?.ev.on('groups.upsert', async (newChat) => {
+        bind(sock?.ev, 'groups.upsert', async (newChat) => {
             console.log('groups.upsert', newChat)
             this.createGroupByApp(newChat)
             if (
@@ -1076,7 +1268,7 @@ class WhatsAppInstance {
                 )
         })
 
-        sock?.ev.on('groups.update', async (newChat) => {
+        bind(sock?.ev, 'groups.update', async (newChat) => {
             console.log('groups.update', newChat)
             this.updateGroupSubjectByApp(newChat)
             if (
@@ -1091,7 +1283,7 @@ class WhatsAppInstance {
                 )
         })
 
-        sock?.ev.on('group-participants.update', async (newChat) => {
+        bind(sock?.ev, 'group-participants.update', async (newChat) => {
             console.log('group-participants.update', newChat)
             this.updateGroupParticipantsByApp(newChat)
             if (
@@ -1109,7 +1301,7 @@ class WhatsAppInstance {
                 )
         })
 
-        sock?.ws.on('CB:call', async (data) => {
+        bind(sock?.ws, 'CB:call', async (data) => {
             if (data.content) {
                 if (data.content.find((e) => e.tag === 'offer')) {
                     const content = data.content.find((e) => e.tag === 'offer')
@@ -1271,6 +1463,65 @@ class WhatsAppInstance {
         this.m81_cntr++
     }
 
+    messageStatusLabel(statusCode) {
+        switch (statusCode) {
+            case 0:
+                return 'gagal'
+            case 1:
+                return 'pending'
+            case 2:
+                return 'terkirim'
+            case 3:
+                return 'sampai'
+            case 4:
+            case 5:
+                return 'terbaca'
+            default:
+                return statusCode == null ? '-' : String(statusCode)
+        }
+    }
+
+    normalizePhone(jid = '') {
+        return String(jid)
+            .replace(/@s\.whatsapp\.net|@g\.us|@lid|@broadcast/g, '')
+            .trim()
+    }
+
+    previewText(text = '', max = 300) {
+        return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max)
+    }
+
+    recordMessage(entry) {
+        const statusCode = entry.statusCode ?? null
+        const item = {
+            id:
+                entry.id ||
+                `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+            ts: entry.ts || new Date().toISOString(),
+            direction: entry.direction,
+            jid: entry.jid || '',
+            phone: this.normalizePhone(entry.jid || entry.phone || ''),
+            type: entry.type || 'text',
+            text: this.previewText(entry.text || ''),
+            status: entry.status || this.messageStatusLabel(statusCode),
+            statusCode,
+        }
+        this.instance.messageHistory.unshift(item)
+        if (this.instance.messageHistory.length > 200) {
+            this.instance.messageHistory.length = 200
+        }
+        return item
+    }
+
+    updateMessageStatus(messageId, statusCode) {
+        if (!messageId || statusCode == null) return
+        const item = this.instance.messageHistory.find((m) => m.id === messageId)
+        if (!item) return
+        item.status = this.messageStatusLabel(statusCode)
+        item.statusCode = statusCode
+        item.updatedAt = new Date().toISOString()
+    }
+
     getWhatsAppId(id) {
         id = `${id}`
         if (
@@ -1316,11 +1567,31 @@ class WhatsAppInstance {
                     this.getWhatsAppId(to),
                     { text: message }
                 )
+                this.recordMessage({
+                    id: data?.key?.id,
+                    ts: new Date().toISOString(),
+                    direction: 'out',
+                    jid: this.getWhatsAppId(to),
+                    type: 'text',
+                    text: message,
+                    status: this.messageStatusLabel(data?.status ?? 1),
+                    statusCode: data?.status ?? 1,
+                })
                 await this.SendWebhook(`sendTextMessage`, data, this.key)
                 // }, 11)
             }
         } catch (e) {
             data = { fail: `${e}`, id: phn }
+            this.recordMessage({
+                id: `fail-${Date.now()}`,
+                ts: new Date().toISOString(),
+                direction: 'out',
+                jid: to || phn,
+                type: 'text',
+                text: message,
+                status: 'gagal',
+                statusCode: 0,
+            })
             console.log(
                 `::Fail phn:${phn}|to:${to}|knownId:${knownId}|message:${message}`
             )
@@ -1929,7 +2200,7 @@ class WhatsAppInstance {
 
     async updateMsg(phnId, news, img, note) {
         console.log(
-            `█▐${new Date().toLocaleString()} task::${phnId}|${img}|${news}|*${note}`
+            `»${new Date().toLocaleString()} task::${phnId}|${img}|${news}|*${note}`
         )
         let rtn = true
         let dt
@@ -1945,6 +2216,16 @@ class WhatsAppInstance {
                 const [result] = await this.instance.sock?.onWhatsApp(phnId)
                 if (result?.exists) {
                     dt = await this.instance.sock?.sendMessage(phnId, mx)
+                    this.recordMessage({
+                        id: dt?.key?.id,
+                        ts: new Date().toISOString(),
+                        direction: 'out',
+                        jid: phnId,
+                        type: 'image',
+                        text: news,
+                        status: this.messageStatusLabel(dt?.status ?? 1),
+                        statusCode: dt?.status ?? 1,
+                    })
                     await amQsend(`WAGw: ${phnId}☑️`)
                     await this.SendWebhook(`sendTextMessage`, dt, this.key)
                 } else {
@@ -1982,6 +2263,16 @@ class WhatsAppInstance {
                                 phnId,
                                 mx
                             )
+                            this.recordMessage({
+                                id: dt?.key?.id,
+                                ts: new Date().toISOString(),
+                                direction: 'out',
+                                jid: phnId,
+                                type: 'media',
+                                text: news,
+                                status: this.messageStatusLabel(dt?.status ?? 1),
+                                statusCode: dt?.status ?? 1,
+                            })
                             await amQsend(`WAGw: ${phnId} ☑️`)
                             await this.SendWebhook(
                                 `sendTextMessage`,
@@ -2026,8 +2317,7 @@ class WhatsAppInstance {
                 await amQsend(`⛑ WAGw Fail on sendMsg (e2): ${phnId}|${e2}`)
                 // await db.insertData(4, 'Fail', `Failure on sendMessage to ${phnId}|${e2}`)
                 if (e2.statusCode === 428) {
-                    await this.init() // await this.__startSock()
-                    await sleep(7_000)
+                    this.scheduleHeal('sendMessage gagal (status 428)', true)
                 }
             } catch (e3) {
                 console.log(
@@ -2036,8 +2326,7 @@ class WhatsAppInstance {
                     '◄--------------------------------------------------\n'
                 )
                 await amQsend(`⛑ WAGw Error sendMsg (e3): ${phnId}|${e3}`)
-                await this.init()
-                await sleep(7_000)
+                this.scheduleHeal('sendMessage gagal (e3)', true)
             }
             return false
         }

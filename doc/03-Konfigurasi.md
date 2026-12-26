@@ -10,7 +10,7 @@
 | `RESTORE_SESSIONS_ON_START_UP` | `false` | Restore sesi setelah restart |
 | `APP_URL` | `false` | URL publik (opsional saat menampilkan QR) |
 | `LOG_LEVEL` | `info` | Pino log level |
-| `INSTANCE_MAX_RETRY_QR` | `2` | Berapa kali QR boleh regenerate sebelum socket ditutup |
+| `INSTANCE_MAX_RETRY_QR` | `2` | Batas QR regenerate per percobaan koneksi; tercapai -> socket di-heal ulang (bukan mati permanen) |
 | `CLIENT_PLATFORM` | `Whatsapp MD` | Browser platform yang dilaporkan ke WA |
 | `CLIENT_BROWSER` | `Chrome` | Browser name |
 | `CLIENT_VERSION` | `4.0.0` | Browser version |
@@ -22,6 +22,9 @@
 | `WEBHOOK_ALLOWED_EVENTS` | `['all']` | Event webhook yang diizinkan (comma-separated) |
 | `MARK_MESSAGES_READ` | `false` | Auto mark-read pesan masuk; aktif hanya jika `true` |
 | `RMQ_URL` | (dipakai di mqConsumer/amQsend/mqTmNotif1) | **Wajib** untuk koneksi RabbitMQ, mis. `amqp://user:pass@host:5672` |
+| `KEEP_ALIVE_INTERVAL_MS` | `20000` | Interval keep-alive Baileys (min 5000) |
+| `CONNECT_TIMEOUT_MS` | `60000` | Batas waktu menunggu koneksi/QR sampai `open` sebelum heal |
+| `HEAL_STALE_MS` | `180000` | Heal jika koneksi tidak ada aktivitas WS selama ini; `0` = nonaktif |
 
 ## Menjalankan
 
