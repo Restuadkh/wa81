@@ -5,7 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="robots" content="noindex, nofollow" />
         <title>Reautentikasi WhatsApp - WA.81 Pendaftaran</title>
-        <link rel="stylesheet" href="/static/auth.css?v=20261201a" />
+        <link rel="stylesheet" href="/static/auth.css?v=20261226a" />
     </head>
     <body>
         <div class="backdrop" aria-hidden="true">
@@ -53,17 +53,18 @@
                 </div>
                 <ul id="deviceList" class="device-list" aria-live="polite"></ul>
                 <div class="conn-actions">
-                    <button id="disconnectBtn" class="btn btn-secondary">
-                        Putuskan Koneksi
+                    <button id="restartBtn" class="btn btn-secondary">
+                        Restart Service
                     </button>
-                    <button id="logoutBtn" class="btn btn-danger">
-                        Logout / Putuskan Tautan
+                    <button id="reloginBtn" class="btn btn-danger">
+                        Relogin
                     </button>
                 </div>
                 <p class="hint small">
-                    <b>Putuskan Koneksi</b> menghentikan sesi tanpa menghapus
-                    kredensial (bisa “Sambungkan” lagi). <b>Logout</b> melepas
-                    perangkat tertaut ini dari WhatsApp HP &amp; menghapus sesi.
+                    <b>Restart Service</b> menutup lalu menyambung ulang socket
+                    memakai sesi tersimpan &mdash; <b>tidak logout</b>.
+                    <b>Relogin</b> baru akan melepas perangkat tertaut dan
+                    menghapus sesi setelah Anda mengonfirmasi.
                 </p>
             </section>
 
@@ -283,6 +284,6 @@
             </form>
         </dialog>
 
-        <script src="/static/auth.js?v=20261201a"></script>
+        <script src="/static/auth.js?v=20261226a"></script>
     </body>
 </html>

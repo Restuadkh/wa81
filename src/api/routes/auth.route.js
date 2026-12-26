@@ -15,6 +15,8 @@ router.post('/pairing-code', controller.pairingCode)
 router.post('/restore', controller.restore)
 router.post('/cancel', controller.cancel)
 router.post('/disconnect', controller.disconnect)
+router.post('/restart', controller.restart)
+router.post('/relogin', controller.relogin)
 router.post('/logout', controller.logout)
 
 module.exports = router

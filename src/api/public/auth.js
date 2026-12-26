@@ -15,8 +15,8 @@
         'connectedName',
         'connectedJid',
         'deviceList',
-        'disconnectBtn',
-        'logoutBtn',
+        'restartBtn',
+        'reloginBtn',
         'pairCard',
         'pairSubtitle',
         'alertBox',
@@ -128,8 +128,8 @@
             el.codeBtn,
             el.restoreBtn,
             el.cancelBtn,
-            el.disconnectBtn,
-            el.logoutBtn,
+            el.restartBtn,
+            el.reloginBtn,
         ].forEach(function (btn) {
             if (btn) btn.disabled = busy
         })
@@ -537,7 +537,7 @@
             ? {
                   title: 'Mulai pairing baru?',
                   message:
-                      'Perangkat WhatsApp saat ini terhubung. Melanjutkan akan logout dari perangkat, menghapus sesi tersimpan, lalu menampilkan QR/kode pairing baru. Untuk sekadar jeda, gunakan “Putuskan Koneksi”.',
+                      'Perangkat WhatsApp saat ini terhubung. Melanjutkan akan logout dari perangkat, menghapus sesi tersimpan, lalu menampilkan QR/kode pairing baru. Untuk restart koneksi tanpa logout, gunakan Restart Service.',
                   confirmText: 'Logout & Pairing',
               }
             : hasSession
@@ -594,21 +594,21 @@
             })
     }
 
-    // Putuskan koneksi, sesi TETAP tersimpan.
-    function handleDisconnect() {
+    // Restart Service: restart socket memakai sesi tersimpan, TIDAK logout.
+    function handleRestart() {
         if (busy) return
         confirmAction({
-            title: 'Putuskan koneksi?',
+            title: 'Restart Service?',
             message:
-                'Sesi WhatsApp akan dihentikan sementara. Kredensial tidak dihapus, sehingga bisa disambungkan kembali tanpa scan QR.',
-            confirmText: 'Putuskan Koneksi',
+                'Koneksi WhatsApp akan ditutup lalu disambungkan ulang memakai sesi tersimpan. Tidak ada logout dan kredensial tidak dihapus.',
+            confirmText: 'Restart Service',
         }).then(function (ok) {
             if (!ok) return
             busy = true
             updateBusy()
-            api('/disconnect', { method: 'POST' })
+            api('/restart', { method: 'POST' })
                 .then(function (res) {
-                    setAlert(res.message || 'Koneksi diputuskan.', 'info')
+                    setAlert(res.message || 'Koneksi di-restart.', 'info')
                     return refresh({ silent: true })
                 })
                 .catch(function (err) {
@@ -617,26 +617,26 @@
                 .finally(function () {
                     busy = false
                     updateBusy()
-                    fetchDevices()
                 })
         })
     }
 
-    // Logout: melepas perangkat tertaut + hapus sesi.
-    function handleLogout() {
+    // Relogin: logout eksplisit + hapus sesi + mulai pairing baru.
+    function handleRelogin() {
         if (busy) return
         confirmAction({
-            title: 'Logout perangkat ini?',
+            title: 'Relogin perangkat ini?',
             message:
-                'Perangkat tertaut (WhatsApp Web/Companion) ini akan dilepas dari akun WhatsApp dan seluruh kredensialnya dihapus. Anda harus scan QR / kode pairing lagi untuk menghubungkan kembali.',
-            confirmText: 'Logout',
+                'Perangkat tertaut ini akan di-logout dari akun WhatsApp, sesi lama dihapus, lalu sesi pairing baru dimulai. Anda perlu memindai QR / meminta kode pairing lagi.',
+            confirmText: 'Relogin',
         }).then(function (ok) {
             if (!ok) return
             busy = true
             updateBusy()
-            api('/logout', { method: 'POST' })
+            api('/relogin', { method: 'POST' })
                 .then(function (res) {
-                    setAlert(res.message || 'Perangkat di-logout.', 'info')
+                    selectTab('qr')
+                    setAlert(res.message || 'Relogin dimulai.', 'info')
                     renderDevices({ data: [] })
                     return refresh({ silent: true })
                 })
@@ -797,8 +797,8 @@
     el.startQrBtn.addEventListener('click', handleStart)
     el.historyRefreshBtn.addEventListener('click', fetchHistory)
     el.restoreBtn.addEventListener('click', handleRestore)
-    el.disconnectBtn.addEventListener('click', handleDisconnect)
-    el.logoutBtn.addEventListener('click', handleLogout)
+    el.restartBtn.addEventListener('click', handleRestart)
+    el.reloginBtn.addEventListener('click', handleRelogin)
     el.cancelBtn.addEventListener('click', handleCancel)
     el.codeForm.addEventListener('submit', handleCodeRequest)
     el.copyCodeBtn.addEventListener('click', handleCopyCode)

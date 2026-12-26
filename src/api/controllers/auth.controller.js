@@ -406,6 +406,83 @@ exports.disconnect = async (req, res, next) => {
     }
 }
 
+// Restart koneksi WhatsApp (tutup socket lalu sambung ulang memakai sesi
+// tersimpan). TIDAK logout dan tidak menghapus kredensial.
+exports.restart = async (req, res, next) => {
+    try {
+        const instance = getInstance(true)
+        if (!sessionExists(instance)) {
+            return res.status(400).json({
+                error: true,
+                code: 'NO_SESSION',
+                message:
+                    'Tidak ada sesi tersimpan. Gunakan Relogin untuk menautkan ulang perangkat.',
+                data: serialize(instance),
+            })
+        }
+        instance.suppressReconnect = true
+        instance.pairingMode = false
+        instance.reconnecting = false
+        instance.healAttempts = 0
+        try {
+            instance.detachSocket()
+        } catch {
+            /* ignore */
+        }
+        try {
+            await instance.stopSocket()
+        } catch (e) {
+            logger.warn(`stopSocket saat restart: ${e.message}`)
+        }
+        instance.clearQrState()
+        instance.instance.online = false
+        instance.instance.startedAt = Date.now()
+        instance.instance.lastError = null
+        instance.instance.pairingError = null
+        instance.appState = 'Restarting'
+        // Izinkan socket baru memicu auto-heal bila koneksi awal gagal.
+        instance.suppressReconnect = false
+        await instance.init('restart')
+        logger.info(`[${instanceKey()}] koneksi di-restart (sesi dipertahankan)`)
+        return res.json({
+            error: false,
+            message:
+                'Koneksi WhatsApp di-restart tanpa logout. Sesi tersimpan dipakai untuk menyambung ulang.',
+            data: serialize(instance),
+        })
+    } catch (e) {
+        next(e)
+    }
+}
+
+// Relogin eksplisit: logout perangkat lalu mulai sesi pairing baru.
+// Hanya dipanggil lewat tombol Relogin (dengan konfirmasi).
+exports.relogin = async (req, res, next) => {
+    try {
+        const instance = getInstance(true)
+        instance.suppressReconnect = true
+        try {
+            instance.detachSocket()
+            await instance.instance?.sock?.logout()
+        } catch (e) {
+            logger.warn(`logout saat relogin gagal: ${e.message}`)
+        }
+        await sleep(500)
+        await instance.resetAuth()
+        instance.instance.startedAt = null
+        await instance.beginPairing()
+        logger.info(`[${instanceKey()}] relogin: sesi lama dihapus, pairing baru dimulai`)
+        return res.json({
+            error: false,
+            message:
+                'Logout selesai. Sesi pairing baru dimulai; pindai QR atau minta kode pairing.',
+            data: serialize(instance),
+        })
+    } catch (e) {
+        next(e)
+    }
+}
+
 exports.logout = async (req, res, next) => {
     try {
         const instance = getInstance(false)
