@@ -709,7 +709,17 @@ class WhatsAppInstance {
 
             if (connection === undefined) {
                 if (this.instance.online) {
-                    await sock.sendMessage(this.ID_rsdGw, { text: '/🔔' })
+                    // Ping ke wa-gateway/hotline sim (ID_rsdGw) opsional.
+                    if (config.gateway?.pingEnabled) {
+                        try {
+                            await sock.sendMessage(this.ID_rsdGw, { text: '/dY""' })
+                        } catch (e) {
+                            logger.warn(
+                                { err: e?.message || e },
+                                'ping ke ID_rsdGw gagal (diabaikan)'
+                            )
+                        }
+                    }
                     await amQsend('♻️WA-Pendaftaran is Online')
                 } else {
                     // await amQsend('⛑WA-Pendaftaran is Offline')
@@ -2009,7 +2019,20 @@ class WhatsAppInstance {
         return nx === 0
     }
 
+    isGatewayJid(clientId) {
+        return clientId === this.ID_rsdGw || clientId === this.ID_rsdGw_lid
+    }
+
     async m81Response(clientId, mx, qm, xErr, webhookData) {
+        // Feedback ke wa-gateway/hotline sim (ID_rsdGw) dapat dimatikan.
+        // Saat nonaktif, pesan dari gateway tidak diproses/dibalas agar tidak ping-pong.
+        if (this.isGatewayJid(clientId) && !config.gateway?.feedbackEnabled) {
+            logger.info(
+                { key: this.key, clientId },
+                'gateway feedback nonaktif; pesan dari ID_rsdGw diabaikan'
+            )
+            return
+        }
         setTimeout(async () => {
             const phn = clientId.replace(/\D/g, '')
             const isGoodClient = this.lsGoodclient.includes(phn)

@@ -59,6 +59,11 @@ const MARK_MESSAGES_READ = !!(
 const AMQP_URL = process.env.AMQP_URL || ''
 const AMQP_QUEUE_WA = process.env.AMQP_QUEUE_WA || 'wa_adm.notif'
 
+// Interaksi dengan wa-gateway / hotline sim (ID_rsdGw 6289510778377).
+// Default false: tidak mengirim ping '/dY""' dan tidak membalas feedback ke gateway.
+const GW_PING_ENABLED = process.env.GW_PING_ENABLED === 'true'
+const GW_FEEDBACK_ENABLED = process.env.GW_FEEDBACK_ENABLED === 'true'
+
 // Auto-healing socket WhatsApp (ms). 0 = watchdog stale dimatikan.
 const HEAL_CONNECT_TIMEOUT_MS = Number(process.env.HEAL_CONNECT_TIMEOUT_MS || 60_000)
 const HEAL_STALE_MS = Number(process.env.HEAL_STALE_MS ?? 180_000)
@@ -101,6 +106,10 @@ module.exports = {
     amqp: {
         url: AMQP_URL,
         queueWa: AMQP_QUEUE_WA,
+    },
+    gateway: {
+        pingEnabled: GW_PING_ENABLED,
+        feedbackEnabled: GW_FEEDBACK_ENABLED,
     },
     heal: {
         connectTimeoutMs: Math.max(10_000, HEAL_CONNECT_TIMEOUT_MS),
