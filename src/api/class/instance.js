@@ -357,12 +357,17 @@ class WhatsAppInstance {
             if (gen !== this.socketGen || this.stopping || this.suppressReconnect) return
             if (this.healTimer) return
             const sock = this.instance.sock
-            if (!sock || !this.instance.online) return
+            if (!sock || !this.instance.online) {
+                console.log('⚠️WA-Pendaftaran koneksi tidak aktif')
+                return
+            }
             if (sock.ws && sock.ws.isOpen === false) {
+                console.log('⚠️WA-Pendaftaran websocket tertutup saat status online')
                 this.scheduleHeal('websocket tertutup saat status online')
                 return
             }
             if (Date.now() - this.lastSeenAt > this.healStaleMs) {
+                console.log('⚠️WA-Pendaftaran koneksi tidak aktif >', this.healStaleMs, 'ms')
                 this.scheduleHeal(
                     `koneksi tidak aktif > ${Math.round(this.healStaleMs / 1000)}s`
                 )
