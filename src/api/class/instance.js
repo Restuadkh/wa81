@@ -393,6 +393,9 @@ class WhatsAppInstance {
             { key: this.key, reason, delay, attempt: this.healAttempts },
             'auto-heal dijadwalkan'
         )
+        console.log(
+            `[auto-heal] key=${this.key} attempt=${this.healAttempts} delay=${delay}ms reason=${reason}`
+        )
         this.healTimer = setTimeout(async () => {
             this.healTimer = null
             if (this.stopping || this.suppressReconnect) {
